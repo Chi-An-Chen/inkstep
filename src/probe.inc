@@ -313,13 +313,20 @@
     printf("menu,%d,items,%ld,layer,%d,host,%.0fx%.0f,visible,%d,pass,%d,keyWindow,%d\n",
         menuOK,(long)_menu.numberOfItems,ok,NSWidth(bounds),NSHeight(bounds),_window.visible,_window.ignoresMouseEvents,_window.keyWindow);
     [self listen:YES];
-    BOOL monitor=(_global!=nil&&_local!=nil);
+    BOOL monitor=(_global!=nil&&_local!=nil&&_motion!=nil);
+    [self schedule:16];
+    [self reconcileMotion];
+    BOOL coalesced=!_motion&&_global&&_local;
+    [self schedule:0];
+    [self reconcileMotion];
+    BOOL rearmed=_motion!=nil;
+    printf("motion_coalesced,%d,rearmed,%d\n",coalesced,rearmed);
     [self choose:[_menu itemWithTag:1]];
     [self menuNeedsUpdate:_menu];
-    BOOL paused=!_global&&!_local&&!_timer&&[_menu itemWithTag:2].enabled==NO&&(_flags&Paused);
+    BOOL paused=!_global&&!_local&&!_motion&&!_timer&&[_menu itemWithTag:2].enabled==NO&&(_flags&Paused);
     [self choose:[_menu itemWithTag:1]];
     [self menuNeedsUpdate:_menu];
-    BOOL resumed=_global&&_local&&[_menu itemWithTag:2].enabled==YES&&!(_flags&Paused);
+    BOOL resumed=_global&&_local&&_motion&&[_menu itemWithTag:2].enabled==YES&&!(_flags&Paused);
     [self listen:NO];
     printf("mouse_monitors,%d,stopped,%d,paused,%d,resumed,%d\n",monitor,(!_global&&!_local&&!_timer),paused,resumed);
     [self hide];

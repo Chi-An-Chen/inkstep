@@ -54,7 +54,10 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     CALayer *_layer;
     NSStatusItem *_status;
     NSMenu *_menu;
-    id _global, _local;
+    id _global, _local, _motion;
+    BOOL _reconcilePending;
+    NSRect _workArea;
+    double _areaExpires;
     NSTimer *_timer;
     double _due, _lastInput, _lastScroll;
     NSScreen *_display;
@@ -98,6 +101,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered
                       defer:NO];
+    _window.colorSpace = NSColorSpace.sRGBColorSpace;
     _window.opaque = NO;
     _window.backgroundColor = NSColor.clearColor;
     _window.hasShadow = NO;
@@ -166,6 +170,9 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 }
 - (void)listen:(BOOL)on {
     if (!on) {
+        if (_motion)
+            [NSEvent removeMonitor:_motion];
+        _motion = nil;
         if (_global)
             [NSEvent removeMonitor:_global];
         if (_local)
@@ -176,7 +183,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [self schedule:0];
     } else if (!_global && !_local && !_asleep && !(_flags & Paused) && !_excluded) {
         __weak InkHost *weakSelf = self;
-        _global = [NSEvent addGlobalMonitorForEventsMatchingMask:MouseMask
+        _global = [NSEvent addGlobalMonitorForEventsMatchingMask:(MouseMask & ~NSEventMaskMouseMoved)
                                                          handler:^(NSEvent *e) {
                                                              [weakSelf observeMouse:e];
                                                          }];
@@ -185,7 +192,35 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
                                                            [weakSelf observeMouse:e];
                                                            return e;
                                                        }];
+        [self reconcileMotion];
     }
+}
+// While the animation clock is running it already samples the actual cursor
+// position. Temporarily unsubscribe from the unbounded raw motion stream.
+// Button, drag and wheel edges remain connected. At rest the event wakes us
+// immediately, without a repeating timer.
+- (void)reconcileMotion {
+    BOOL want = _global != nil && (!_timer || _due - clockNow() > 0.033);
+    if (want && !_motion) {
+        __weak InkHost *weakSelf = self;
+        _motion = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
+                                                         handler:^(NSEvent *e) {
+                                                             [weakSelf observeMouse:e];
+                                                         }];
+    } else if (!want && _motion) {
+        [NSEvent removeMonitor:_motion];
+        _motion = nil;
+    }
+}
+- (void)updateWakeForDelay:(uint32_t)ms {
+    if (!_global || _reconcilePending || ((_motion != nil) == (ms == 0 || ms > 33)))
+        return;
+    // Do not remove a monitor from inside its own callback.
+    _reconcilePending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_reconcilePending = NO;
+        [self reconcileMotion];
+    });
 }
 - (void)observeMouse:(NSEvent *)event {
 #ifdef INK_PROBE
@@ -206,9 +241,10 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         return;
     _dragging = dragging;
     if (event.type == NSEventTypeScrollWheel) {
-        double t=clockNow();
-        if(t-_lastScroll < 0.023) return;
-        _lastScroll=t;
+        double t = clockNow();
+        if (t - _lastScroll < 0.023)
+            return;
+        _lastScroll = t;
     }
     if (event.type == NSEventTypeMouseMoved) {
         double age = clockNow() - _lastInput;
@@ -224,6 +260,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [_timer invalidate];
         _timer = nil;
         _due = 0;
+        [self updateWakeForDelay:0];
         return;
     }
     double now = clockNow();
@@ -231,6 +268,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     if (_timer && _due <= due + 0.0004)
         return;
     _due = due;
+    [self updateWakeForDelay:ms];
     if (_timer) {
         _timer.fireDate = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.];
         return;
@@ -293,6 +331,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         return;
     NSPoint p = NSEvent.mouseLocation;
     if (!_display || !NSPointInRect(p, _display.frame)) {
+        _areaExpires = 0.;
         _display = nil;
         for (NSScreen *s in NSScreen.screens) {
             if (NSPointInRect(p, s.frame)) {
@@ -307,7 +346,12 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [self schedule:0];
         return;
     }
-    NSRect v = screen.visibleFrame;
+    double instant = clockNow();
+    if (instant >= _areaExpires) {
+        _workArea = screen.visibleFrame;
+        _areaExpires = instant + 0.4;
+    }
+    NSRect v = _workArea;
     uint32_t flags = _flags;
     if (_blockedBySpace || _asleep || _excluded ||
         (!NSPointInRect(p, v) && !_preview && command != Preview))
@@ -382,10 +426,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     }
     NSRect sprite = NSMakeRect(o.x, -o.y - o.side, o.side, o.side);
     NSRect panel = _window.frame;
-    NSRect visible = screen.visibleFrame;
+
     // Moving a window through the window server is much more expensive than
     // moving one layer. Keep a small, local transparent margin for the stride.
     if (!NSContainsRect(panel, sprite) || !NSContainsRect(screen.frame, panel)) {
+        NSRect visible = screen.visibleFrame;
         CGFloat w = MIN(visible.size.width, 324.), h = MIN(visible.size.height, 250.);
         CGFloat cx = round(NSMidX(sprite) - w / 2.), cy = round(NSMidY(sprite) - h / 2.);
         panel = NSMakeRect(MIN(MAX(cx, NSMinX(visible)), NSMaxX(visible) - w),

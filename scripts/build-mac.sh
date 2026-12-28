@@ -8,7 +8,7 @@ cargo build --release --locked --target "$arch" -p inkstep
 app="$dest/Inkstep.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/Info.plist "$app/Contents/Info.plist"
-cp assets/Inkstep.icns "$app/Contents/Resources/"
+cp THIRD-PARTY-NOTICES.txt assets/Inkstep.icns "$app/Contents/Resources/"
 cp "${CARGO_TARGET_DIR:-target}/$arch/release/inkstep" "$app/Contents/MacOS/inkstep"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
