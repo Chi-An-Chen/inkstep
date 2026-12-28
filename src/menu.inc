@@ -52,6 +52,7 @@
     _menu = [[NSMenu alloc] initWithTitle:@"Inkstep"];
     _menu.delegate = self;
     _menu.autoenablesItems = NO;
+    [self menuNeedsUpdate:_menu];
     _status.menu = _menu;
 }
 - (void)openMenu {

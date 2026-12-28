@@ -41,7 +41,7 @@ fn main() {
         .status()
         .expect("install the Xcode command line tools");
     assert!(status.success(), "compiling the AppKit adapter failed");
-    println!("cargo:rustc-link-arg={}", module.display());
+    println!("cargo:rustc-link-arg-bin=inkstep={}", module.display());
     for name in ["Foundation", "AppKit", "QuartzCore", "CoreGraphics"] {
         println!("cargo:rustc-link-lib=framework={name}");
     }
@@ -67,7 +67,7 @@ fn build_icon() {
             .status()
     };
     match result {
-        Ok(status) if status.success()=>println!("cargo:rustc-link-arg={}",file.display()),
+        Ok(status) if status.success()=>println!("cargo:rustc-link-arg-bin=inkstep={}",file.display()),
         _=>println!("cargo:warning=Windows resource compiler unavailable. Building without the optional Explorer icon."),
     }
 }

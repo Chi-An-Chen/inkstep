@@ -109,8 +109,31 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
     let phase = t * TAU;
     let walk = clip == Walk;
     let run = clip == Run;
-    let sit = matches!(clip, Sit | Paw | Wash | Peek | Dizzy);
+    let sit = matches!(clip, Sit | Paw | OtherPaw | Wash | Peek | Dizzy | CurlUp);
     let sleep = clip == Sleep;
+    // The head settles after the haunches. The tail wraps last.
+    let curl_down = clip == CurlUp;
+    let down = if sleep {
+        1.
+    } else if curl_down {
+        step(t, 0., 0.72)
+    } else {
+        0.
+    };
+    let lower = if sleep {
+        1.
+    } else if curl_down {
+        step(t, 0.11, 0.90)
+    } else {
+        0.
+    };
+    let tuck = if sleep {
+        1.
+    } else if curl_down {
+        step(t, 0.24, 0.95)
+    } else {
+        0.
+    };
     let roll = clip == Roll;
     let stretch = if clip == Stretch {
         pulse(t, 0., 0.46, 1.).powf(0.5)
@@ -118,7 +141,8 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
         0.
     };
     let jumping = clip == Pounce;
-    let paw = if clip == Paw {
+    let paw_side = if clip == OtherPaw { 1. } else { -1. };
+    let paw = if matches!(clip, Paw | OtherPaw) {
         pulse(t, 0., 0.32, 1.)
     } else {
         0.
@@ -190,10 +214,12 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
         );
     }
     let sway = if walk { 0.055 * phase.cos() } else { 0. };
-    let body_pos = if sleep {
-        V(0.21, 0.369 + breath, -0.09)
-    } else if sit {
-        V(0., 0.633 + breath, -0.18)
+    let body_pos = if sleep || sit {
+        mix(
+            V(0., 0.633 + breath, -0.18),
+            V(0.21, 0.369 + breath, -0.09),
+            down,
+        )
     } else {
         V(
             sway,
@@ -202,12 +228,20 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
         )
     };
     let body = pose.at(body_pos).rx(if sit {
-        -0.44
+        -0.44 * (1. - down)
     } else {
         0.28 * stretch - 0.11 * brake + if run { 0.14 * phase.sin() } else { 0. }
     });
-    if sleep {
-        c.oval(body, V(0.851, 0.425 + breath, 0.562), COAT)
+    if sleep || curl_down {
+        c.oval(
+            body,
+            mix(
+                V(0.421, 0.433, 0.737),
+                V(0.851, 0.425 + breath, 0.562),
+                down,
+            ),
+            COAT,
+        )
     } else {
         c.oval(
             body,
@@ -221,29 +255,26 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
     } else {
         0.
     };
-    if sleep {
+    if sit || sleep {
+        let seated = [
+            V(0.205, 0.422, -0.417),
+            V(0.55, 0.112, -0.66),
+            V(1.31, 0.05, -0.13),
+            V(0.954 + tail * 0.113, 0.195 + tail * 0.043, 0.453),
+        ];
+        let curled = [
+            V(0.842, 0.422, 0.),
+            V(1.39, 0.19, 0.59),
+            V(0.671, 0.106, 0.936),
+            V(0.196, 0.151 + tail * 0.029, 0.95),
+        ];
+        let path = std::array::from_fn(|i| mix(seated[i], curled[i], tuck));
+        let a = [0.109, 0.113, 0.087, 0.065];
+        let b = [0.14, 0.13, 0.135, 0.105];
         c.tube(
             pose,
-            [
-                V(0.842, 0.422, 0.),
-                V(1.39, 0.19, 0.59),
-                V(0.671, 0.106, 0.936),
-                V(0.196, 0.151 + tail * 0.029, 0.95),
-            ],
-            [0.14, 0.13, 0.135, 0.105],
-            1.,
-            FACE,
-        )
-    } else if sit {
-        c.tube(
-            pose,
-            [
-                V(0.205, 0.422, -0.417),
-                V(0.55, 0.112, -0.66),
-                V(1.31, 0.05, -0.13),
-                V(0.954 + tail * 0.113, 0.195 + tail * 0.043, 0.453),
-            ],
-            [0.109, 0.113, 0.087, 0.065],
+            path,
+            std::array::from_fn(|i| a[i] + tuck * (b[i] - a[i])),
             1.,
             COAT,
         )
@@ -291,8 +322,12 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
     } else {
         0.
     };
-    let headpos = if sleep {
-        V(-0.347, 0.471 + breath, 0.317)
+    let headpos = if sleep || curl_down {
+        mix(
+            V(0., 1.256 + breath, 0.239),
+            V(-0.347, 0.471 + breath, 0.317),
+            lower,
+        )
     } else if sit {
         V(
             0.095 * lean - 0.095 * wash,
@@ -311,16 +346,17 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
             0.46 + 0.183 * stretch - 0.215 * curl - 0.069 * brake,
         )
     };
-    let tilt = if sleep {
-        0.112
+    let tilt = if sleep || curl_down {
+        0.112 * lower
     } else {
-        0.32 * lean - 0.164 * paw
+        0.32 * lean
+            + paw_side * 0.164 * paw
             + 0.14 * wash
             + 0.309 * dizzy
             + if clip == Sit { 0.057 * phase.sin() } else { 0. }
     };
-    let nod = if sleep {
-        0.087
+    let nod = if sleep || curl_down {
+        -0.144 + 0.231 * lower
     } else {
         -0.144
             + 0.18 * stretch
@@ -338,6 +374,7 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
     };
     let blink = match clip {
         Sleep => 1.,
+        CurlUp => step(t, 0.32, 0.73),
         Stand => t * 1.25,
         Sit => pulse(t, 0.36, 0.43, 0.51),
         Wash => wash,
@@ -356,7 +393,7 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
         headframe,
         blink,
         V(lean, 0.32 * lean, 0.),
-        !sleep && clip != Stand,
+        !sleep && !curl_down && clip != Stand,
         if clip == Sit {
             pulse(t, 0.6, 0.68, 0.78) * 0.165
         } else {
@@ -366,7 +403,7 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
     if portrait {
         return c.finish(0.062);
     }
-    if !sleep {
+    if !sleep && lower < 0.98 {
         for s in [-1., 1.] {
             for front in [false, true] {
                 let z = if front { 1. } else { -1. };
@@ -403,7 +440,7 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
                     };
                     if !front {
                         c.oval(
-                            pose.at(V(s * 0.36, 0.344, -0.194)),
+                            pose.at(V(s * (0.36 - 0.18 * down), 0.344, -0.194)),
                             V(0.251, 0.303, 0.368),
                             DARK,
                         );
@@ -411,18 +448,26 @@ pub fn render(clip: Clip, dir: u32, t: f32, side: usize, aa: usize, portrait: bo
                 }
                 if front {
                     toe_pos.2 += 0.547 * stretch + 0.19 * brake;
+                    if s == paw_side {
+                        toe_pos = mix(toe_pos, V(s * 0.882, 1.267, 0.93), paw);
+                    }
                     if s < 0. {
-                        toe_pos = mix(toe_pos, V(-0.697, 1.15, 0.95), paw);
                         toe_pos = mix(
                             toe_pos,
                             V(-0.417, 0.836 + 0.106 * (phase * 3.).sin(), 0.946),
                             wash,
                         );
                     }
-                    toe_pos = mix(toe_pos, V(s * 0.616, 0.992, 1.003), hop);
+                    toe_pos = mix(toe_pos, V(s * 0.774, 1.04, 1.003), hop);
                 }
-                let foot = pose.at(toe_pos);
-                let pads = front && ((s < 0. && paw > 0.55) || hop > 0.65);
+                toe_pos = mix(toe_pos, V(s * 0.12, 0.27, 0.14), down);
+                let reach = if front {
+                    hop.max(if s == paw_side { paw } else { 0. })
+                } else {
+                    0.
+                };
+                let foot = pose.at(toe_pos).scale(1. + reach * 0.247);
+                let pads = reach > 0.56;
                 let elbow = mix(anchor, foot.p, 0.53)
                     + pose.rot(V(s * 0.027, -0.046, if front { -0.043 } else { 0.083 }));
                 let start = Frame::root().at(anchor);

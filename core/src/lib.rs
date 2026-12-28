@@ -206,11 +206,19 @@ impl Engine {
             if self.last_paw.is_none_or(|last| t - last > 0.24) {
                 self.last_paw = Some(t);
                 let jump = prev & 4 != 0 || prev & 3 == 3;
+                // Keep the cat's gaze and tail on the same side when the
+                // button changes. Only the raised paw should switch sides.
+                let flip = self.center.0 > p.0;
+                let paw = if (prev & 2 != 0) ^ flip {
+                    OtherPaw
+                } else {
+                    Paw
+                };
                 self.act(
-                    if jump { Pounce } else { Paw },
+                    if jump { Pounce } else { paw },
                     t,
                     if jump { 0.68 } else { 0.39 },
-                    !jump && prev & 2 != 0,
+                    flip,
                     p,
                 );
             }
@@ -322,6 +330,14 @@ impl Engine {
         }
         // Track displacement from a stable anchor, not accumulated sensor noise.
         let moved = (p - self.meaningful).len() > 7.;
+        if moved
+            && playful
+            && t - self.moved_at > 11.
+            && (p - self.meaningful).len() < 52.
+            && self.reaction.is_none()
+        {
+            self.act(CurlUp, t, 0.29, self.center.0 > p.0, p);
+        }
         if moved {
             self.meaningful = p;
             self.moved_at = t;
@@ -336,7 +352,10 @@ impl Engine {
         self.reaction = reaction;
         let fade_in = (0.42 + (t - self.awake_at) * 5.8).min(1.);
         if let Some(a) = reaction {
-            let phase = (t - a.start) / a.duration;
+            let mut phase = (t - a.start) / a.duration;
+            if a.clip == CurlUp {
+                phase = 0.999 * (1. - phase);
+            }
             let sprite = a.clip.sprite(0, frame(a.clip, phase), a.flip);
             return self.paint(v, p, sprite, fade_in, 25);
         }
@@ -465,8 +484,13 @@ impl Engine {
                         Stretch.sprite(0, frame(Stretch, (idle - 8.2) / 2.), flip),
                         43,
                     )
-                } else if idle < 22.2 {
-                    (Sleep.sprite(0, frame(Sleep, (idle - 10.2) / 6.), flip), 250)
+                } else if idle < 11. {
+                    (
+                        CurlUp.sprite(0, frame(CurlUp, (idle - 10.2) / 0.8), flip),
+                        48,
+                    )
+                } else if idle < 23. {
+                    (Sleep.sprite(0, frame(Sleep, (idle - 11.) / 6.), flip), 250)
                 } else {
                     (Sleep.sprite(0, 0, flip), 0)
                 }

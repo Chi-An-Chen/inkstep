@@ -17,7 +17,9 @@ impl Pet {
     }
     fn update(&mut self, i: Input) -> Output {
         let out = self.engine.update(i);
-        if out.alpha == 0 && out.next_ms == 0 && i.flags & inkstep_core::PAUSED != 0 {
+        // The native surface owns its last frame. Drop decoded frames when
+        // there is no more work, even if the sleeping silhouette stays up.
+        if out.next_ms == 0 {
             self.atlas.clear();
         }
         out

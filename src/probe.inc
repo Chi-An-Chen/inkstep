@@ -26,6 +26,12 @@
                                      }];
         return NO;
     }
+    if (strcmp(mode, "check") == 0) {
+        [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:NO block:^(NSTimer *timer) {
+          [self verifyHost];
+        }];
+        return YES;
+    }
     if (strcmp(mode, "displays") == 0) {
         [self probeScreens];
         return YES;
@@ -43,7 +49,7 @@
 }
 - (void)runPhase:(int)n {
     static const char *labels[] = {"paused", "moving",  "selection",   "rest",
-                                   "sleep",  "preview", "moving_warm", "cooled"};
+                                   "sleep",  "preview", "moving_repeat", "cooled", "moving_final", "idle_final"};
     int phases = sizeof(labels) / sizeof(*labels);
     if (n >= phases) {
         [self hide];
@@ -52,7 +58,7 @@
     }
     NSScreen *screen = NSScreen.mainScreen;
     NSRect work = screen.visibleFrame;
-    // Each mode has a new engine, with the same sprite cache after warmup.
+    // Each mode has a new engine, with a cold sprite cache and the same host process.
     InkInput base = {.left = NSMinX(work),
                      .top = -NSMaxY(work),
                      .right = NSMaxX(work),
@@ -66,7 +72,7 @@
     InkOutput clear;
     ink_tick(_pet, &pause, &clear);
     [self hide];
-    BOOL moving = n == 1 || n == 6;
+    BOOL moving = n == 1 || n == 6 || n==8;
     BOOL audition = n == 5;
     BOOL active = moving || audition;
     const double secs = getenv("INK_SECONDS") ? atof(getenv("INK_SECONDS")) : 10.;
@@ -100,10 +106,10 @@
         }
     }
     [self present:clear screen:screen];
-    if (!active && clear.next_ms != 0) {
+    if (!active && (clear.next_ms != 0 || ((n==4)!=(clear.alpha!=0)))) {
         fprintf(stderr, "Unexpected idle timer in phase %d: %u\n", n, clear.next_ms);
     }
-    if (n == 3 || n == 4 || n == 7)
+    if (n == 3 || n == 4 || n == 7 || n==9)
         [self listen:YES];
     else
         [self listen:NO];
@@ -278,4 +284,44 @@
                                           }
                                           ++checked;
                                       }];
+}
+
+// Self-test the app's own menu and layer tree. Optional PNG is a render of
+// our own transparent layer, not a readback of anyone's desktop.
+- (void)verifyHost {
+    [_menu update];
+    BOOL menuOK=_status.button.image!=nil && [_menu itemWithTag:1] &&
+        [_menu itemWithTag:2] && [_menu itemWithTag:8] && _menu.numberOfItems>=10;
+    NSScreen *screen=NSScreen.mainScreen;
+    InkOutput o={.x=NSMaxX(screen.visibleFrame)-215,
+        .y=-NSMaxY(screen.visibleFrame)+105,.side=76,.alpha=255,.sprite=0};
+    [self present:o screen:screen];
+    [CATransaction flush];
+    NSRect bounds=_window.contentView.layer.bounds;
+    BOOL ok=NSContainsRect(bounds,_layer.frame)&&_layer.contents!=nil&&_window.visible&&_window.ignoresMouseEvents;
+    if(getenv("INK_SNAPSHOT")){
+        size_t w=lround(NSWidth(bounds)*2),h=lround(NSHeight(bounds)*2);
+        CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,4*w,space,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGContextScaleCTM(ctx,2.,2.);
+        [_window.contentView.layer renderInContext:ctx];
+        CGImageRef image=CGBitmapContextCreateImage(ctx);
+        NSData *png=[[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        [png writeToFile:[NSString stringWithUTF8String:getenv("INK_SNAPSHOT")] atomically:YES];
+        CGImageRelease(image);CGContextRelease(ctx);CGColorSpaceRelease(space);
+    }
+    printf("menu,%d,items,%ld,layer,%d,host,%.0fx%.0f,visible,%d,pass,%d,keyWindow,%d\n",
+        menuOK,(long)_menu.numberOfItems,ok,NSWidth(bounds),NSHeight(bounds),_window.visible,_window.ignoresMouseEvents,_window.keyWindow);
+    [self listen:YES];
+    BOOL monitor=(_global!=nil&&_local!=nil);
+    [self choose:[_menu itemWithTag:1]];
+    [self menuNeedsUpdate:_menu];
+    BOOL paused=!_global&&!_local&&!_timer&&[_menu itemWithTag:2].enabled==NO&&(_flags&Paused);
+    [self choose:[_menu itemWithTag:1]];
+    [self menuNeedsUpdate:_menu];
+    BOOL resumed=_global&&_local&&[_menu itemWithTag:2].enabled==YES&&!(_flags&Paused);
+    [self listen:NO];
+    printf("mouse_monitors,%d,stopped,%d,paused,%d,resumed,%d\n",monitor,(!_global&&!_local&&!_timer),paused,resumed);
+    [self hide];
+    [NSApp terminate:nil];
 }

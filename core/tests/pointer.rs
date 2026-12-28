@@ -68,21 +68,25 @@ fn drag_stays_hidden_until_meaningful_movement() {
     }
 }
 #[test]
-fn click_flips_paw_and_middle_pounces() {
-    for (btn, action, mirror) in [
-        (1, Paw, false),
-        (2, Paw, true),
-        (4, Pounce, false),
-        (3, Pounce, false),
-    ] {
-        let mut cat = Engine::default();
-        cat.update(Input {
-            buttons: btn,
-            ..sample(0., 500., 500.)
-        });
-        let out = cat.update(sample(0.071, 500., 500.));
-        assert!(is_clip(out, action));
-        assert_eq!(out.sprite & MIRROR != 0, mirror);
+fn click_changes_paw_without_flipping_tail_and_middle_pounces() {
+    for x in [510., 1010.] {
+        let mut mirror = None;
+        for btn in [1, 2, 4, 3] {
+            let mut cat = Engine::default();
+            cat.update(Input {
+                buttons: btn,
+                ..sample(0., x, 500.)
+            });
+            let o = cat.update(sample(0.07, x, 500.));
+            let flip = o.sprite & MIRROR != 0;
+            assert_eq!(*mirror.get_or_insert(flip), flip);
+            if btn >= 3 {
+                assert!(is_clip(o, Pounce));
+            } else {
+                assert!(is_clip(o, Paw) || is_clip(o, OtherPaw));
+                assert_eq!(is_clip(o, OtherPaw) ^ flip, btn == 2);
+            }
+        }
     }
 }
 #[test]
@@ -475,4 +479,63 @@ fn wheel_cooldown_schedules_its_own_wake_for_deliberate_motion() {
             .alpha
             > 0
     );
+}
+
+#[test]
+fn dozing_eyes_open_on_a_nudge_and_rapid_moves_cancel_the_wake() {
+    let mut cat = Engine::default();
+    let i = Input {
+        flags: PLAYFUL,
+        ..sample(0., 465., 365.)
+    };
+    cat.update(i);
+    let s = cat.update(Input { now: 26., ..i });
+    assert!(is_clip(s, Sleep));
+    let w = cat.update(Input {
+        now: 27.,
+        x: 483.,
+        ..i
+    });
+    assert!(is_clip(w, CurlUp));
+    let r = cat.update(Input {
+        now: 27.035,
+        x: 319.,
+        ..i
+    });
+    assert!(!is_clip(r, CurlUp));
+    verify(Input { x: 319., ..i }, r);
+}
+#[test]
+fn random_stops_at_all_edges_eventually_stop_drawing() {
+    let mut seed: u32 = 77;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as f64 / u32::MAX as f64
+    };
+    for n in 0..1000 {
+        let mut cat = Engine::default();
+        let mut i = Input {
+            flags: PLAYFUL,
+            scale: [1., 1.25, 1.5, 2.][n % 4],
+            size: (n % 3) as u32,
+            ..sample(10., 700., 260.)
+        };
+        for _ in 0..12 {
+            i.x = (random() * 1600. - 80.).clamp(0., 1440.);
+            i.y = (random() * 1050. - 80.).clamp(30., 860.);
+            i.now += 0.016;
+            let o = cat.update(i);
+            verify(i, o);
+        }
+        loop {
+            let o = cat.update(i);
+            verify(i, o);
+            if o.next_ms == 0 {
+                assert!(is_clip(o, Sleep), "failed {n} {o:?}");
+                break;
+            }
+            assert!(i.now < 36., "stuck {n} {o:?}");
+            i.now += o.next_ms as f64 * 0.001;
+        }
+    }
 }

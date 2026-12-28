@@ -19,10 +19,13 @@ pub enum Clip {
     Sleep,
     Dizzy,
     Peek,
+    CurlUp,
+    OtherPaw,
 }
 use Clip::*;
-pub const CLIPS: [Clip; 13] = [
-    Stand, Walk, Run, Brake, Sit, Paw, Pounce, Roll, Stretch, Wash, Sleep, Dizzy, Peek,
+pub const CLIPS: [Clip; 15] = [
+    Stand, Walk, Run, Brake, Sit, Paw, Pounce, Roll, Stretch, Wash, Sleep, Dizzy, Peek, CurlUp,
+    OtherPaw,
 ];
 impl Clip {
     pub const fn frames(self) -> u32 {
@@ -32,7 +35,7 @@ impl Clip {
             Run => 12,
             Brake => 6,
             Sit => 32,
-            Paw => 12,
+            Paw | OtherPaw => 12,
             Pounce => 20,
             Roll => 20,
             Stretch => 40,
@@ -40,6 +43,7 @@ impl Clip {
             Sleep => 24,
             Dizzy => 32,
             Peek => 20,
+            CurlUp => 16,
         }
     }
     pub const fn directions(self) -> u32 {

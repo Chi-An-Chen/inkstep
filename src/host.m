@@ -56,7 +56,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     NSMenu *_menu;
     id _global, _local;
     NSTimer *_timer;
-    double _due, _lastInput;
+    double _due, _lastInput, _lastScroll;
     NSScreen *_display;
     uint32_t _size, _flags, _lastPixelSide, _lastSprite;
     BOOL _dragging, _menuOpen, _asleep, _excluded, _preview, _blockedBySpace;
@@ -205,6 +205,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     if (dragging && _dragging)
         return;
     _dragging = dragging;
+    if (event.type == NSEventTypeScrollWheel) {
+        double t=clockNow();
+        if(t-_lastScroll < 0.023) return;
+        _lastScroll=t;
+    }
     if (event.type == NSEventTypeMouseMoved) {
         double age = clockNow() - _lastInput;
         if (age < 1. / 60.) {

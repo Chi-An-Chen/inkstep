@@ -1,5 +1,5 @@
 //! A small per-frame compressed atlas and bounded cache shared by both hosts.
-//! Decode on demand. A sleeping kitten does not need all 591 frames resident.
+//! Decode on demand. A sleeping kitten does not need the full animation resident.
 use inkstep_core::art::{MIRROR, SIDE};
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 const PACK: &[u8] = include_bytes!("../assets/ink.pack");
