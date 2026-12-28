@@ -11,6 +11,8 @@ use geometry::{Pt, View};
 pub const PAUSED: u32 = 1;
 pub const PLAYFUL: u32 = 2;
 pub const INHIBITED: u32 = 4;
+/// Native host observed a drag even if the latest pointer sample caught up.
+pub const DRAGGING: u32 = 8;
 pub const PREVIEW: u32 = 1;
 pub const CANCEL: u32 = 2;
 
@@ -119,6 +121,7 @@ pub struct Engine {
     reaction: Option<Reaction>,
     last_paw: Option<f64>,
     preview_at: Option<f64>,
+    preview_offset: f64,
     shake: Shake,
     parked: bool,
 }
@@ -170,7 +173,8 @@ impl Engine {
                 self.down_at = t;
                 self.drag = false;
             }
-            self.drag |= (p - self.grip).len() > 3.
+            self.drag |= i.flags & DRAGGING != 0
+                || (p - self.grip).len() > 3.
                 || t - self.down_at >= 0.18
                 || (btn != prev && prev != 0);
             if self.drag {
@@ -228,8 +232,18 @@ impl Engine {
             }
         }
         if let Some(a) = self.suppressed {
-            if (a - p).len() < 14. || self.scroll_at.is_some_and(|t0| t - t0 < 0.22) {
+            if (a - p).len() < 14. {
                 return Some(Output::default());
+            }
+            if let Some(left) = self
+                .scroll_at
+                .map(|at| at + 0.22 - t)
+                .filter(|&s| s > 0.00001)
+            {
+                return Some(Output {
+                    next_ms: (left * 1000.).ceil().max(1.) as u32,
+                    ..Output::default()
+                });
             }
             self.suppressed = None;
             self.place(v, p, t);
@@ -245,10 +259,22 @@ impl Engine {
         let t = i.now;
         let playful = i.flags & PLAYFUL != 0;
         if i.flags & (PAUSED | INHIBITED) != 0 {
+            let holding =
+                i.flags & PAUSED == 0 && (i.buttons & 7 != 0 || self.drag || self.button != 0);
             *self = Self::default();
+            self.drag = holding;
             return Output::default();
         }
         if i.command == PREVIEW {
+            self.preview_offset = if (p.1 - v.wh.1 * 0.5).abs() < v.side * 0.5 + 28. {
+                if p.1 >= v.wh.1 * 0.5 {
+                    -v.side - 22.
+                } else {
+                    v.side + 22.
+                }
+            } else {
+                0.
+            };
             self.preview_at = Some(t)
         }
         if let Some(s) = self.preview_at {
@@ -259,7 +285,7 @@ impl Engine {
                 && i.scroll == 0.
             {
                 let (pos, sprite, next) = demo::sample(t - s, v);
-                self.center = pos;
+                self.center = v.clamp(pos + Pt(0., self.preview_offset));
                 let mut out = self.paint(v, p, sprite, 1., next);
                 out.preview = true;
                 return out;
@@ -273,7 +299,7 @@ impl Engine {
             self.place(v, p, t);
             if drag {
                 self.button = i.buttons & 7;
-                self.drag = true;
+                self.drag = self.button != 0;
                 self.suppress(p);
             }
         }
@@ -294,7 +320,8 @@ impl Engine {
         if playful && self.shake.feed(delta, t) {
             self.act(Dizzy, t, 1.37, false, p);
         }
-        let moved = (p - self.meaningful).len() > if t - self.moved_at > 0.28 { 7. } else { 1.2 };
+        // Track displacement from a stable anchor, not accumulated sensor noise.
+        let moved = (p - self.meaningful).len() > 7.;
         if moved {
             self.meaningful = p;
             self.moved_at = t;
@@ -323,7 +350,8 @@ impl Engine {
             ((3.15 - idle) / 0.45).min(1.)
         };
         let center_before = self.center;
-        let rest = idle > 0.26;
+        let rest =
+            idle > 0.26 || self.still_at == Some(self.awake_at) && self.rest_target.is_some();
         let target = if rest {
             if self.rest_target.is_none() {
                 self.preferred = if self.center.0 >= p.0 { 1. } else { -1. };
@@ -369,6 +397,30 @@ impl Engine {
         if (self.center - p).len() > 390. {
             self.center = target + (self.center - target).limit(218.);
         }
+        // Project a near miss onto a tangent instead of blinking out for a
+        // single frame. A large cut across the pointer is hidden, never warped.
+        if !v.safe(self.center, p) {
+            if let Some(contact) = v.contact(p, self.center) {
+                let shift = contact - self.center;
+                if shift.len() <= 18. {
+                    self.center = contact;
+                    if rest {
+                        // A straight spring cannot reach an idle target through
+                        // the guard. Accept a valid point on this side instead.
+                        self.rest_target = Some(contact);
+                        self.velocity = Pt::default();
+                    }
+                    if self.velocity.dot(shift) < 0. {
+                        if shift.0.abs() > 0. {
+                            self.velocity.0 = 0.;
+                        }
+                        if shift.1.abs() > 0. {
+                            self.velocity.1 = 0.;
+                        }
+                    }
+                }
+            }
+        }
         let distance = (self.center - center_before).len();
         let vel = self.velocity.len();
         self.running = vel > if self.running { 360. } else { 520. };
@@ -383,7 +435,11 @@ impl Engine {
             if gap.len() > 0.7 || vel > 14. || idle < 0.1 && self.still_at.is_none() {
                 self.still_at = None;
                 let clip = if self.running { Run } else { Walk };
-                self.travel += distance.min(35.) / if self.running { 215. } else { 85. };
+                // Advance by distance but bound cadence. A high-speed flick
+                // shouldn't spin four walk cycles per second or alias the feet.
+                let stride = if self.running { 208. } else { 95. };
+                let cadence = if self.running { 2.50 } else { 1.70 };
+                self.travel += (distance / stride).min(dt * cadence);
                 (clip.sprite(heading, frame(clip, self.travel), false), 16)
             } else {
                 let still = t - *self.still_at.get_or_insert(t);

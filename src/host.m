@@ -59,7 +59,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     double _due, _lastInput;
     NSScreen *_display;
     uint32_t _size, _flags, _lastPixelSide, _lastSprite;
-    BOOL _menuOpen, _asleep, _excluded, _preview, _blockedBySpace;
+    BOOL _dragging, _menuOpen, _asleep, _excluded, _preview, _blockedBySpace;
     NSString *_activeApp, *_activeName;
     NSMutableSet<NSString *> *_exclusions;
     NSUInteger _ticks, _moves, _images, _events, _hidden, _shown;
@@ -108,9 +108,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     _window.collectionBehavior =
         NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenNone |
         NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorTransient;
+    _window.contentView.layer = [CALayer layer];
     _window.contentView.wantsLayer = YES;
     _layer = [CALayer layer];
     _layer.opaque = NO;
+    _layer.minificationFilter = kCAFilterTrilinear;
     [_window.contentView.layer addSublayer:_layer];
     [self setupMenu];
 #ifdef INK_PROBE
@@ -168,6 +170,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
             [NSEvent removeMonitor:_global];
         if (_local)
             [NSEvent removeMonitor:_local];
+        _dragging = NO;
         _global = nil;
         _local = nil;
         [self schedule:0];
@@ -185,12 +188,23 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     }
 }
 - (void)observeMouse:(NSEvent *)event {
-    #ifdef INK_PROBE
-    if(_bench)return; // Controlled motion comes from the internal trajectory.
+#ifdef INK_PROBE
+    if (_bench) {
+        _events++;
+        return;
+    } // Controlled motion comes from the internal trajectory.
 #endif
     if (_menuOpen || _asleep || (_flags & Paused) || _excluded)
         return;
     _events++;
+    BOOL dragging = event.type == NSEventTypeLeftMouseDragged ||
+                    event.type == NSEventTypeRightMouseDragged ||
+                    event.type == NSEventTypeOtherMouseDragged;
+    // Hide immediately on the first drag. A held mouse requires no more
+    // sampling until the button edge. Never discard button up/down.
+    if (dragging && _dragging)
+        return;
+    _dragging = dragging;
     if (event.type == NSEventTypeMouseMoved) {
         double age = clockNow() - _lastInput;
         if (age < 1. / 60.) {
@@ -247,6 +261,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 }
 - (void)refreshEnvironment:(NSNotification *)note {
     _display = nil;
+    _dragging = NO;
     _blockedBySpace =
         (NSApp.currentSystemPresentationOptions & NSApplicationPresentationFullScreen) != 0;
     if (note) {
@@ -295,6 +310,9 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     uint32_t buttons = (uint32_t)(NSEvent.pressedMouseButtons & 7);
     double scroll = 0;
     if (event) {
+        if (event.type == NSEventTypeLeftMouseDragged || event.type == NSEventTypeRightMouseDragged ||
+            event.type == NSEventTypeOtherMouseDragged)
+            flags |= Dragging;
         // Preserve down/up edges even for a very fast click between two ticks.
         switch (event.type) {
         case NSEventTypeLeftMouseDown:
@@ -357,31 +375,35 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [self hide];
         return;
     }
-    NSRect frame = NSMakeRect(o.x, -o.y - o.side, o.side, o.side);
-    CGFloat backing = screen.backingScaleFactor;
-    uint32_t px = (uint32_t)lround(o.side * backing);
-    BOOL resize = NSWidth(_window.frame) != o.side;
-    if (px != _lastPixelSide || _lastSprite != o.sprite || resize) {
+    NSRect sprite = NSMakeRect(o.x, -o.y - o.side, o.side, o.side);
+    NSRect panel = _window.frame;
+    NSRect visible = screen.visibleFrame;
+    // Moving a window through the window server is much more expensive than
+    // moving one layer. Keep a small, local transparent margin for the stride.
+    if (!NSContainsRect(panel, sprite) || !NSContainsRect(screen.frame, panel)) {
+        CGFloat w = MIN(visible.size.width, 324.), h = MIN(visible.size.height, 250.);
+        CGFloat cx = round(NSMidX(sprite) - w / 2.), cy = round(NSMidY(sprite) - h / 2.);
+        panel = NSMakeRect(MIN(MAX(cx, NSMinX(visible)), NSMaxX(visible) - w),
+                           MIN(MAX(cy, NSMinY(visible)), NSMaxY(visible) - h), w, h);
+        [_window setFrame:panel display:NO];
+        _moves++;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _layer.frame = NSOffsetRect(sprite, -panel.origin.x, -panel.origin.y);
+    _layer.opacity = o.alpha / 255.f;
+    // Keep the source at its authored resolution. Let the compositor sample
+    // directly into the layer's logical size, including on mixed-DPI screens.
+    const uint32_t px = 160;
+    if (_lastPixelSide != px || _lastSprite != o.sprite) {
         CGImageRef cg = copySprite(_pet, o.sprite, px);
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _layer.contentsScale = backing;
-        _layer.frame = NSMakeRect(0, 0, o.side, o.side);
         _layer.contents = (__bridge id)cg;
-        [CATransaction commit];
         CGImageRelease(cg);
         _lastPixelSide = px;
         _lastSprite = o.sprite;
         _images++;
     }
-    if (resize)
-        [_window setFrame:frame display:NO];
-    else if (!NSEqualPoints(_window.frame.origin, frame.origin)) {
-        [_window setFrameOrigin:frame.origin];
-        _moves++;
-    }
-    if (fabs(_window.alphaValue - o.alpha / 255.) > 0.001)
-        _window.alphaValue = o.alpha / 255.;
+    [CATransaction commit];
     if (!_window.visible) {
         [_window orderFrontRegardless];
         _shown++;

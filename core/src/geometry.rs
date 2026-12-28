@@ -86,6 +86,18 @@ impl View {
         let r = self.side * 0.5 + 2.;
         d.0.abs() >= r + 48. || d.1.abs() >= r + 20.
     }
+    pub fn contact(self, p: Pt, q: Pt) -> Option<Pt> {
+        let (x, y) = (self.side * 0.5 + 50.25, self.side * 0.5 + 22.25);
+        [
+            Pt(p.0 + x, q.1),
+            Pt(p.0 - x, q.1),
+            Pt(q.0, p.1 + y),
+            Pt(q.0, p.1 - y),
+        ]
+        .into_iter()
+        .filter(|&r| self.clamp(r) == r)
+        .min_by(|a, b| (*a - q).len().total_cmp(&(*b - q).len()))
+    }
     /// Closest reachable trailing point, outside a protected rectangle.
     /// Stick to the same side while hovering. At an edge prefer vertical
     /// clearance over bouncing between two sides of the cursor.

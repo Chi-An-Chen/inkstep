@@ -324,3 +324,155 @@ fn shake_only_on_repeated_swipes_in_playful_mode() {
         assert_eq!(dizzy, flags != 0);
     }
 }
+#[test]
+fn constrained_motion_retains_a_visible_coherent_silhouette() {
+    let mut cat = Engine::default();
+    let mut visible = 0;
+    let mut max_jump: f64 = 0.;
+    let mut prev = None;
+    for n in 0..3600 {
+        let t = n as f64 / 60.;
+        let i = sample(
+            t,
+            1183. + 128. * (t * 3.3).sin() + 22. * (t * 7.7).sin(),
+            188. + 55. * (t * 4.1).cos(),
+        );
+        let o = cat.update(i);
+        verify(i, o);
+        if o.alpha != 0 {
+            if let Some((x, y)) = prev {
+                max_jump = max_jump.max(f64::hypot(o.x - x, o.y - y));
+            }
+            prev = Some((o.x, o.y));
+            visible += 1;
+        } else {
+            prev = None;
+        }
+    }
+    println!("constrained visible {visible}/3600, largest step {max_jump:.2} pt");
+    assert!(visible >= 3528 && max_jump < 26.);
+}
+
+#[test]
+fn audition_does_not_disappear_when_cursor_was_in_the_middle() {
+    let mut engine = Engine::default();
+    let mut visible = 0;
+    for n in 0..800 {
+        let i = Input {
+            command: if n == 0 { PREVIEW } else { 0 },
+            ..sample(n as f64 / 60., 720., 445.)
+        };
+        let o = engine.update(i);
+        verify(i, o);
+        visible += usize::from(o.alpha > 0);
+    }
+    assert_eq!(visible, 800);
+}
+#[test]
+fn native_drag_edges_win_over_coalesced_positions() {
+    let mut cat = Engine::default();
+    let i = Input {
+        buttons: 1,
+        ..sample(1., 360., 420.)
+    };
+    cat.update(i);
+    assert_eq!(
+        cat.update(Input {
+            flags: DRAGGING,
+            now: 1.02,
+            ..i
+        })
+        .alpha,
+        0
+    );
+    assert_eq!(
+        cat.update(Input {
+            buttons: 0,
+            now: 1.06,
+            ..i
+        })
+        .alpha,
+        0
+    );
+}
+
+#[test]
+fn resting_near_a_boundary_cannot_trap_the_kitten_at_sixty_hz() {
+    for (x, y) in [(0., 590.), (1440., 350.), (200., 825.), (331., 153.)] {
+        let mut cat = Engine::default();
+        cat.update(Input {
+            flags: PLAYFUL,
+            ..sample(100., x, y)
+        });
+        let mut i = Input {
+            flags: PLAYFUL,
+            ..sample(100.016, 108., 536.)
+        };
+        loop {
+            let o = cat.update(i);
+            verify(i, o);
+            if o.next_ms == 0 {
+                assert!(is_clip(o, Sleep));
+                break;
+            }
+            i.now += o.next_ms as f64 / 1000.;
+            assert!(i.now <= 125., "stuck after {x},{y}: {o:?}");
+        }
+    }
+}
+#[test]
+fn a_noisy_sensor_still_allows_sleep() {
+    for flags in [0, PLAYFUL] {
+        let mut cat = Engine::default();
+        for k in 0..1800 {
+            let i = Input {
+                flags,
+                ..sample(k as f64 / 60., 300. + (k % 4) as f64, 400.)
+            };
+            let o = cat.update(i);
+            verify(i, o);
+            if k >= 1440 {
+                assert_eq!(o.next_ms, 0);
+                assert_eq!(is_clip(o, Sleep), flags == PLAYFUL);
+            }
+        }
+    }
+}
+
+#[test]
+fn pointer_released_after_crossing_the_dock_stays_clear() {
+    let mut cat = Engine::default();
+    cat.update(Input {
+        buttons: 1,
+        ..sample(1., 460., 500.)
+    });
+    cat.update(Input {
+        buttons: 1,
+        flags: DRAGGING,
+        ..sample(1.02, 500., 560.)
+    });
+    cat.update(Input {
+        buttons: 1,
+        flags: INHIBITED,
+        ..sample(1.3, 500., 880.)
+    });
+    let released = cat.update(sample(1.35, 510., 800.));
+    assert_eq!(released.alpha, 0);
+    assert!(cat.update(sample(1.5, 549., 804.)).alpha > 0);
+}
+#[test]
+fn wheel_cooldown_schedules_its_own_wake_for_deliberate_motion() {
+    let mut cat = Engine::default();
+    cat.update(Input {
+        scroll: 1.,
+        ..sample(1., 500., 500.)
+    });
+    let early = cat.update(sample(1.18, 600., 500.));
+    assert!(early.next_ms > 0 && early.next_ms <= 42);
+    assert_eq!(early.alpha, 0);
+    assert!(
+        cat.update(sample(1.18 + early.next_ms as f64 / 1000., 600., 500.))
+            .alpha
+            > 0
+    );
+}

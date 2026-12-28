@@ -1,6 +1,10 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+        build_icon();
+        return;
+    }
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
     }
@@ -42,4 +46,28 @@ fn main() {
         println!("cargo:rustc-link-lib=framework={name}");
     }
     println!("cargo:rustc-link-lib=objc");
+}
+
+fn build_icon() {
+    println!("cargo:rerun-if-changed=assets/Inkstep.ico");
+    println!("cargo:rerun-if-changed=assets/inkstep.rc");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";
+    let file = out.join(if msvc { "icon.res" } else { "icon.o" });
+    let result = if msvc {
+        Command::new("rc.exe")
+            .args(["/nologo", "/fo"])
+            .arg(&file)
+            .arg("assets/inkstep.rc")
+            .status()
+    } else {
+        Command::new("x86_64-w64-mingw32-windres")
+            .args(["assets/inkstep.rc", "-O", "coff", "-o"])
+            .arg(&file)
+            .status()
+    };
+    match result {
+        Ok(status) if status.success()=>println!("cargo:rustc-link-arg={}",file.display()),
+        _=>println!("cargo:warning=Windows resource compiler unavailable. Building without the optional Explorer icon."),
+    }
 }

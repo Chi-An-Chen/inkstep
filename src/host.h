@@ -17,4 +17,4 @@ typedef struct {
 _Static_assert(sizeof(InkInput) == 96 && sizeof(InkOutput) == 40, "Incompatible Rust layout");
 void ink_tick(void *pet, const InkInput *input, InkOutput *output);
 const uint8_t *ink_image(void *pet, uint32_t sprite, uint32_t side);
-enum { Paused = 1, Playful = 2, Inhibited = 4, Preview = 1, Cancel = 2 };
+enum { Paused = 1, Playful = 2, Inhibited = 4, Dragging = 8, Preview = 1, Cancel = 2 };
