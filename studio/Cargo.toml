@@ -1,7 +1,12 @@
 [package]
 name = "inkstep-studio"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Offline renderer for Inkstep's procedural artwork"
+# The character definition in ../assets/kitten.rs is reserved artwork.
+license-file = "../LICENSE"
 publish = false
 [dependencies]
 miniz_oxide = "0.8.9"

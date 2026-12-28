@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Inkstep-Artwork
+// Copyright (c) 2026 Chi-An-Chen. All rights reserved. See ARTWORK.md.
 //! Inkstep's articulated rig. X is the kitten's left, Y is up, Z is forward.
 //! Distances are world units, angles in radians, clip phase normalized to [0,1).
 use crate::render::*;

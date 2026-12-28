@@ -1,83 +1,72 @@
 # Inkstep 黑貓游標
 
-一隻跟著滑鼠走的小黑貓。移動時會轉身和跑步，停下來坐著看你，選取文字或拖曳物件時讓開。保留系統游標，貓咪與影子都可以點穿。
+[English](README.en.md) · [實測紀錄](docs/validation.md) · [參與開發](CONTRIBUTING.md)
 
-![Inkstep 內建試演](docs/Inkstep.gif)
+一隻跟著滑鼠散步的小黑貓。輕點滑鼠，牠會伸爪。拖曳選字，牠會讓開。原生游標和點擊位置保持不變，點在貓咪或影子上也能操作下方的視窗。
 
-## 開始使用
+![黑貓歪頭、追逐、揮爪、翻滾、洗臉與睡覺的動畫試演](docs/Inkstep.gif)
 
-- **macOS 14 以上、Apple Silicon**　開啟 `Inkstep.app`，移動滑鼠。操作入口在螢幕頂端選單列的貓臉，Dock 不會多一個圖示。
-- **Windows 11、Intel 或 AMD x64**　解壓縮後啟動 `Inkstep-Windows-x64.exe`。從系統匣的貓臉操作，找不到時展開隱藏圖示。此版已在 Mac 上交叉編譯，尚待 Windows 實機驗證。
+**0.1.0 預覽版**　目前從原始碼建置。選單使用繁體中文。兩個平台共用 Rust 動畫核心，桌面視窗分別使用 AppKit 和 Win32。
 
-第一次可以先選 **試演所有動作**。約 14 秒，點按或捲動即可中斷。這個示範只移動小貓，系統游標由你控制。遇到遮擋時仍以避讓為優先。
+| 平台 | 目前驗證範圍 | 啟動後的操作入口 |
+| --- | --- | --- |
+| macOS 14 以上，Apple Silicon | 在 macOS 27.3 的 M5 Pro 實測，包含 1×、2× 雙螢幕 | 選單列的貓臉，Dock 不會新增圖示 |
+| Windows 11，Intel 或 AMD x64 | 已交叉編譯並檢查執行檔，尚未在 Windows 實機驗證 | 系統匣的貓臉，可能收在隱藏圖示裡 |
 
-## 怎麼跟牠玩
+## 從原始碼開始
 
-預設使用 **輕巧** 和 **標準大小**。需要洗臉、打盹和翻滾，改用 **活潑**。兩種模式都沒有聲音。
-
-| 你的動作 | 小貓的反應 |
-|---|---|
-| 緩慢移動、加速、反向 | 在 16 個方向之間轉身、走路、奔跑。快停下來時收腳煞車 |
-| 停下來 | 退讓、眨眼、坐下。輕巧模式約 2.7 秒開始淡出，約 3.15 秒收起 |
-| 輕點左鍵或右鍵 | 放開時揮對應的爪子。連點時限制觸發頻率 |
-| 按一下滑鼠中鍵 | 雙爪跳起。沒有中鍵的觸控板也能在動作試演裡看到 |
-| 按住約 0.18 秒、選取文字或拖曳 | 隱藏。放開後仍留白，移動約 14 個邏輯單位才回來 |
-| 滾輪或觸控板捲動 | 輕巧模式收起。活潑模式短捲可翻滾一次，長捲則隱藏，連續慣性事件不反覆觸發 |
-| 活潑模式快速左右來回晃動 | 足夠幅度的連續反向可觸發暈頭轉圈，之後冷卻 4 秒 |
-| 活潑模式停留 | 約 4.2 秒洗臉、6.8 秒歪頭、8.2 秒伸懶腰、10.2 秒收腳捲尾巴、11 秒睡著。睡熟後停止繪製 |
-| 叫醒睡著的貓 | 緩緩移動約 8 至 50 個邏輯單位，牠會抬頭起身。大幅移動時直接跟上 |
-
-在 Mac，邏輯單位為點。Windows 會依螢幕縮放倍率換算。設定選單提供小、標準、大三個尺寸，以及暫停與結束。
-
-- 暫停會停止動畫與全域滑鼠監聽。選「繼續跟隨」恢復。
-- Mac 版可在選單勾選「在某個 App 隱藏」，切回該 App 後取消勾選即可恢復。大小、模式和排除項目會保存在本機。Windows 版的大小和模式只維持到程式結束。
-- 常見全螢幕情境有自動讓位措施。遊戲、遠端桌面或分享螢幕前可直接暫停，無法保證所有第三方畫面擷取工具都會排除貓。
-- 沒有鍵盤內容監聽、截圖辨識、網路請求、分析回傳、AI 串接或開機自動啟動。Mac 觀察前景 App 身分來套用排除設定。另行編譯的診斷版只在明確啟用測試參數時輸出測試資料。
-
-## 實作
-
-- [純 Rust 核心](core/src/lib.rs) 採單調時間與滑鼠取樣。輸出畫格、透明度、位置和下一次更新時間。靜態時回傳 0，等待外部事件喚醒。
-- [避讓幾何](core/src/geometry.rs) 以指標左右各 48、上下各 20 個邏輯單位保留操作區。遇到邊界沿安全側滑開，無法取得安全位置便隱藏。它不解析文字、選單或工具提示內容，保護區外仍可能遮到畫面。
-- [Mac](src/host.m) 用小型、非啟用式 AppKit 面板和 Core Animation。移動時只在需要越過面板時移窗，其他時間移動單一圖層。滑鼠移動事件負責喚醒，追逐期間改用單次定時器取樣，按鍵和滾輪保留事件通知。
-- [Windows](src/windows.rs) 使用 Win32 透明分層視窗、滑鼠 Raw Input 和 Per-Monitor V2 DPI。貼圖未變時只移窗。可見時會低頻檢查前景狀態。註冊 Raw Input 失敗時退回位置與按鈕輪詢，這種情況沒有滾輪事件。
-- [美術工具](studio/src/kitten.rs) 以原創的 3D 骨架、橢球和曲線產生 619 張 160 × 160 透明影格，方向鏡射後支援 16 向移動。兩平台共用相同資產，沒有載入外部角色模型。[快取](src/atlas.rs) 限制解碼圖像總量為 2 MiB，靜止無待辦影格時釋放。
-
-## 建置與測試
-
-需要 Rust stable 1.88 以上與 Cargo。本次驗證使用 Rust 1.101.0。已包含動畫素材與圖示，一般建置不需要 Blender、FFmpeg 或額外的常駐服務。
+安裝 Git、Rust stable 1.88 以上與 Cargo。圖示和動畫已包含在 repo 裡，正常建置不需要額外的美術工具。
 
 ```sh
-cargo test --workspace --release --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo fmt --all -- --check
+git clone https://github.com/Chi-An-Chen/inkstep.git
+cd inkstep
 ```
 
-在 Apple Silicon 安裝 Xcode Command Line Tools 後執行以下指令。成品使用本機 ad-hoc 簽章，未做 Developer ID 簽署或 Apple 公證。
+### Mac
+
+另需 Xcode Command Line Tools。執行下面的指令建立並開啟本機簽章的 App。這個建置流程使用 ad-hoc 簽章，沒有 Developer ID 簽署或 Apple 公證。
 
 ```sh
 ./scripts/build-mac.sh
 open dist/Inkstep.app
 ```
 
-在 Windows x64 上使用 Visual Studio C++ 建置工具、Windows SDK 和 Rust MSVC 工具鏈。
+### Windows
+
+使用 Rust MSVC 工具鏈、Visual Studio C++ 建置工具與 Windows SDK。在專案根目錄開啟 PowerShell。
 
 ```powershell
 .\scripts\build-windows.ps1
+.\dist\Inkstep-Windows-x64\Inkstep-Windows-x64.exe
 ```
 
-在其他系統交叉編譯時，需安裝 `x86_64-pc-windows-gnullvm` Rust target 並將 LLVM-MinGW 的 bin 加入 PATH。
+## 試試這些動作
 
-```sh
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-cargo build --release --locked -p inkstep --target x86_64-pc-windows-gnullvm
-```
+第一次可以在貓臉選單選 **試演所有動作**。約 14 秒，點擊或捲動就能中斷。試演只移動小貓，游標仍由你控制。
 
-調整角色後，重新產生圖集。圖示和 README 動畫可以另外以 FFmpeg 更新，圖示腳本也需要 macOS iconutil。
+| 操作 | 小貓的反應 |
+| --- | --- |
+| 移動、加速、反向 | 轉身、走路或奔跑。停下時煞車、眨眼、坐下 |
+| 短按左鍵或右鍵 | 放開時揮對應的爪子，快速連點不會每次重播 |
+| 短按中鍵 | 跳起來亮出兩個肉球 |
+| 拖曳、選字或按住約 0.18 秒 | 立即收起。放開後再移動約 14 個邏輯單位才回來 |
+| 輕巧模式 | 捲動時隱藏，停下約 3 秒後淡出。這是預設模式 |
+| 活潑模式下短捲、快速來回晃動 | 短捲翻滾，持續捲動收起。反覆大幅換向會暈頭轉圈 |
+| 活潑模式下停著不動 | 約 4 秒洗臉、7 秒歪頭、8 秒伸懶腰、11 秒入睡。輕移會起身，大幅移動會直接跟上 |
 
-```sh
-cargo run -p inkstep-studio --locked --release -- bake assets/ink.pack
-./scripts/bake-icons.sh
-./scripts/showcase.sh
-```
+兩種模式都靜音。選單可調整大小、暫停跟隨和結束程式。Mac 版還能勾選「在某個 App 隱藏」，切回該程式後取消勾選即可恢復。
 
-[實測方法與範圍](docs/validation.md) · [第三方元件授權](THIRD-PARTY-NOTICES.txt)
+## 效能、隱私與限制
+
+- **讓位**　核心保留指標左右各 48、上下各 20 個邏輯單位。Mac 以點計算，Windows 依縮放倍率換算。程式不讀取文字內容，保護區外仍可能遮住工具提示。
+- **待機**　靜止後停止動畫繪製。解碼後的影格快取上限為 2 MiB，整個 App 還會使用系統視窗與圖層資源。[短測數據與量測方法](docs/validation.md) 分別記錄實體記憶體與 RSS。
+- **輸入**　一般版本在本機處理指標位置、滑鼠按鈕和捲動。不讀鍵盤輸入、不錄影、不儲存滑鼠軌跡，執行時不連網。暫停會移除滑鼠監聽。
+- **Mac**　使用前景 App 名稱與識別碼提供排除選項。本機偏好設定保存大小、互動模式，以及你勾選排除的 App 識別碼。
+- **Windows**　檢查游標是否可見、前景視窗類別、範圍、樣式與選單狀態來判斷是否隱藏。設定只保留到程式結束。註冊 Raw Input 失敗時會改用位置和按鈕輪詢，這時沒有滾輪動作。
+- **分享螢幕**　不同遊戲、遠端桌面和錄影工具的行為可能不同。若不希望畫面上出現小貓，請先暫停。回報問題前請閱讀[安全與隱私說明](SECURITY.md)。
+
+## 授權與致謝
+
+程式碼與文字文件採 [MIT 授權](LICENSE)。**黑貓模型、圖示、動畫和預覽圖保留所有權利**，包含以程式描述的美術原稿。執行檔內嵌黑貓圖集，散布前請看[美術範圍](ARTWORK.md)和[第三方聲明](THIRD-PARTY-NOTICES.txt)。
+
+互動靈感來自 Bitan Paul 的 [Cat Cursor](https://www.catcursor.space/)。Inkstep 是獨立實作，黑貓由本專案的[程序式模型](assets/kitten.rs)與[離線渲染器](studio/src/render.rs)產生。兩個專案沒有隸屬或合作關係。

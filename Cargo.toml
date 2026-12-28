@@ -2,10 +2,20 @@
 members = ["core", "studio"]
 resolver = "2"
 
+[workspace.package]
+edition = "2021"
+rust-version = "1.88"
+repository = "https://github.com/Chi-An-Chen/inkstep"
+
 [package]
 name = "inkstep"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "A mouse companion for macOS and Windows with a shared Rust motion engine"
+# The embedded atlas and icons are reserved separately under ARTWORK.md.
+license-file = "LICENSE"
 publish = false
 
 [features]

@@ -1,5 +1,9 @@
 [package]
 name = "inkstep-core"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Platform-independent pointer motion and animation state for Inkstep"
+license = "MIT"
 publish = false

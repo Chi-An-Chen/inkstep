@@ -14,7 +14,13 @@ fn main() {
         "aarch64" => "arm64",
         _ => "x86_64",
     };
-    for src in ["src/host.m", "src/host.h", "src/probe.inc", "src/menu.inc"] {
+    for src in [
+        "src/host.m",
+        "src/host.h",
+        "src/probe.inc",
+        "src/menu.inc",
+        "assets/menu-icon.inc",
+    ] {
         println!("cargo:rerun-if-changed={src}");
     }
     let mut cc = Command::new("xcrun");
@@ -67,7 +73,11 @@ fn build_icon() {
             .status()
     };
     match result {
-        Ok(status) if status.success()=>println!("cargo:rustc-link-arg-bin=inkstep={}",file.display()),
-        _=>println!("cargo:warning=Windows resource compiler unavailable. Building without the optional Explorer icon."),
+        Ok(status) if status.success() => {
+            println!("cargo:rustc-link-arg-bin=inkstep={}", file.display());
+        }
+        _ => {
+            println!("cargo:warning=Windows resource compiler unavailable. Building without the optional Explorer icon.");
+        }
     }
 }

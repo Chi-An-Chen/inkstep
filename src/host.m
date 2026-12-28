@@ -8,6 +8,7 @@
 #endif
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include "../assets/menu-icon.inc"
 
 @interface InkOverlay : NSPanel
 @end

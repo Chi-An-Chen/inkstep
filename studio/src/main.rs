@@ -1,3 +1,5 @@
+// The character model is reserved artwork. See ARTWORK.md.
+#[path = "../../assets/kitten.rs"]
 mod kitten;
 mod render;
 use inkstep_core::art::{Clip, CLIPS, SIDE};
