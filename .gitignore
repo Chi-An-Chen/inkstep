@@ -1,0 +1,7 @@
+/target/
+/dist/
+/scratch/
+*.app/
+.DS_Store
+*.dSYM/
+*.pdb
