@@ -21,11 +21,21 @@ pub enum Clip {
     Peek,
     CurlUp,
     OtherPaw,
+    Settle,
+    Pet,
+    Drowse,
+    Knead,
+    Loaf,
+    Hunt,
+    EdgePeek,
+    Yawn,
+    ShakePaw,
+    ChaseTail,
 }
 use Clip::*;
-pub const CLIPS: [Clip; 15] = [
+pub const CLIPS: [Clip; 25] = [
     Stand, Walk, Run, Brake, Sit, Paw, Pounce, Roll, Stretch, Wash, Sleep, Dizzy, Peek, CurlUp,
-    OtherPaw,
+    OtherPaw, Settle, Pet, Drowse, Knead, Loaf, Hunt, EdgePeek, Yawn, ShakePaw, ChaseTail,
 ];
 impl Clip {
     pub const fn frames(self) -> u32 {
@@ -44,11 +54,18 @@ impl Clip {
             Dizzy => 32,
             Peek => 20,
             CurlUp => 16,
+            Settle => 10,
+            Pet | EdgePeek => 24,
+            Drowse | Loaf | ShakePaw => 20,
+            Knead => 40,
+            Hunt => 32,
+            Yawn => 28,
+            ChaseTail => 48,
         }
     }
     pub const fn directions(self) -> u32 {
         match self {
-            Stand | Walk | Run | Brake => 9,
+            Stand | Walk | Run | Brake | Settle => 9,
             _ => 1,
         }
     }

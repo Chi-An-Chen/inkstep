@@ -74,10 +74,14 @@ fn click_changes_paw_without_flipping_tail_and_middle_pounces() {
         for btn in [1, 2, 4, 3] {
             let mut cat = Engine::default();
             cat.update(Input {
+                flags: PLAYFUL,
                 buttons: btn,
                 ..sample(0., x, 500.)
             });
-            let o = cat.update(sample(0.07, x, 500.));
+            let o = cat.update(Input {
+                flags: PLAYFUL,
+                ..sample(0.07, x, 500.)
+            });
             let flip = o.sprite & MIRROR != 0;
             assert_eq!(*mirror.get_or_insert(flip), flip);
             if btn >= 3 {
@@ -204,7 +208,10 @@ fn scrolling_quiet_and_playful() {
             ..sample(1., 444., 440.)
         };
         let o = cat.update(i);
-        assert_eq!(is_clip(o, Roll), flags != 0);
+        assert_eq!(
+            o.alpha, 0,
+            "the first impulse cannot establish a short scroll"
+        );
         for n in 1..100 {
             i.now += 0.01;
             let o = cat.update(i);
@@ -218,7 +225,7 @@ fn scrolling_quiet_and_playful() {
 fn preview_is_finite_and_shows_every_action() {
     let mut cat = Engine::default();
     let mut seen = vec![];
-    for k in 0..900 {
+    for k in 0..((demo::DURATION + 1.) * 60.) as usize {
         let i = Input {
             command: if k == 0 { PREVIEW } else { 0 },
             ..sample(k as f64 / 60., 1395., 64.)
@@ -361,7 +368,7 @@ fn constrained_motion_retains_a_visible_coherent_silhouette() {
 fn audition_does_not_disappear_when_cursor_was_in_the_middle() {
     let mut engine = Engine::default();
     let mut visible = 0;
-    for n in 0..800 {
+    for n in 0..(demo::DURATION * 60.) as usize {
         let i = Input {
             command: if n == 0 { PREVIEW } else { 0 },
             ..sample(n as f64 / 60., 720., 445.)
@@ -370,7 +377,7 @@ fn audition_does_not_disappear_when_cursor_was_in_the_middle() {
         verify(i, o);
         visible += usize::from(o.alpha > 0);
     }
-    assert_eq!(visible, 800);
+    assert_eq!(visible, (demo::DURATION * 60.) as usize);
 }
 #[test]
 fn native_drag_edges_win_over_coalesced_positions() {

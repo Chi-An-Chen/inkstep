@@ -1,7 +1,10 @@
 //! Windows x64 host. Mouse-only raw input wakes the core, never consumes
 //! another app's messages. The hidden tray owner is separate from the visible
 //! no-activate window so the latter can stay entirely click-through.
+mod preferences;
 use crate::{Input, Output, Pet};
+use inkstep_core::{CANCEL, INHIBITED, PAUSED, PLAYFUL, PREVIEW};
+use preferences::Preferences;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,7 +13,13 @@ use windows_sys::core::w;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{
+            CreateMutexW, OpenProcess, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
     UI::{
         HiDpi::*,
         Input::{
@@ -27,9 +36,6 @@ const MENU: u32 = WM_APP + 2;
 const REFRESH: u32 = WM_APP + 3;
 const RESTORE_TRAY: u32 = WM_APP + 4;
 const TIMER: usize = 1;
-const PAUSED: u32 = 1;
-const PLAYFUL: u32 = 2;
-const INHIBITED: u32 = 4;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 static SHELL_RESTART: AtomicU32 = AtomicU32::new(0);
 
@@ -150,6 +156,19 @@ impl Drop for Dib {
 }
 
 unsafe fn make_icon(pet: &mut Pet) -> Option<HICON> {
+    // Resource 1 contains optically aligned sizes for the tray and Explorer.
+    let icon = LoadImageW(
+        GetModuleHandleW(null()),
+        std::ptr::without_provenance(1),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR,
+    );
+    if !icon.is_null() {
+        return Some(icon);
+    }
+    // The optional resource compiler may be missing on a local source build.
     let color = Dib::new(32)?;
     color.fill(pet.pixels(0, 32));
     let mask = CreateBitmap(32, 32, 1, 1, [0u8; 128].as_ptr().cast());
@@ -376,7 +395,89 @@ unsafe fn buttons(edges: u32) -> u32 {
     result
 }
 
-unsafe fn inhibit(monitor: RECT) -> bool {
+// The tray and its overflow panel can take focus before the menu opens. Keep
+// only the last application window, never a history or a window title.
+#[derive(Default)]
+struct Foreground {
+    observed: HWND,
+    window: HWND,
+    pid: u32,
+    name: Option<String>,
+}
+
+impl Foreground {
+    unsafe fn observe(&mut self, fg: HWND, host: HWND, need_name: bool) {
+        if fg.is_null() || fg == host || fg == self.observed {
+            return;
+        }
+        self.observed = fg;
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(fg, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        match class.as_str() {
+            "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland" => return,
+            "WorkerW" | "Progman" => {
+                self.window = null_mut();
+                self.pid = 0;
+                self.name = None;
+                return;
+            }
+            _ => {}
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
+        self.window = fg;
+        self.pid = pid;
+        // No process lookup during ordinary pointer tracking until the user
+        // has opted in by excluding an app.
+        self.name = if need_name {
+            executable_name(pid)
+        } else {
+            None
+        };
+    }
+
+    unsafe fn menu_target(&mut self, host: HWND) -> Option<String> {
+        self.observe(GetForegroundWindow(), host, false);
+        let mut pid = 0;
+        if self.window.is_null()
+            || IsWindowVisible(self.window) == 0
+            || IsIconic(self.window) != 0
+            || GetWindowThreadProcessId(self.window, &mut pid) == 0
+            || pid != self.pid
+        {
+            *self = Self::default();
+            return None;
+        }
+        self.name = executable_name(pid);
+        self.name.clone()
+    }
+}
+
+unsafe fn executable_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if process.is_null() {
+        return None;
+    }
+    // QueryFullProcessImageNameW requires space for the whole path. Only
+    // decode the final component. No process handle or path is retained.
+    let mut path = vec![0u16; 32 * 1024];
+    let mut length = path.len() as u32;
+    let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length);
+    CloseHandle(process);
+    if ok == 0 {
+        return None;
+    }
+    preferences::process_name(&path[..length as usize])
+}
+
+unsafe fn inhibit(fg: HWND, monitor: RECT) -> bool {
     let mut info = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
@@ -386,7 +487,6 @@ unsafe fn inhibit(monitor: RECT) -> bool {
     {
         return true;
     }
-    let fg = GetForegroundWindow();
     if fg.is_null() || fg == GetShellWindow() {
         return false;
     }
@@ -407,7 +507,7 @@ unsafe fn inhibit(monitor: RECT) -> bool {
         && !class[..n].iter().copied().eq("Progman".encode_utf16())
 }
 
-unsafe fn sample(edges: u32) -> Option<Input> {
+unsafe fn sample(edges: u32, fg: HWND, preview: bool) -> Option<Input> {
     let mut cursor = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -429,7 +529,15 @@ unsafe fn sample(edges: u32) -> Option<Input> {
         dx = 96;
     }
     let work = monitor.rcWork;
-    let hidden = cursor.flags & CURSOR_SHOWING == 0 || inhibit(monitor.rcMonitor);
+    // Keep the taskbar clear. The explicit audition may start with the
+    // pointer over the tray, just as on the Mac menu bar.
+    let in_work = point.x >= work.left
+        && point.x < work.right
+        && point.y >= work.top
+        && point.y < work.bottom;
+    let hidden = cursor.flags & CURSOR_SHOWING == 0
+        || (!preview && !in_work)
+        || inhibit(fg, monitor.rcMonitor);
     Some(Input {
         x: point.x as f64,
         y: point.y as f64,
@@ -444,15 +552,18 @@ unsafe fn sample(edges: u32) -> Option<Input> {
     })
 }
 
-unsafe fn show_menu(host: HWND, flags: u32, size: u32, preview: bool) -> i32 {
+unsafe fn show_menu(app: &App, target: Option<&str>) -> i32 {
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return 0;
     }
     let checked = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
-    let paused = flags & PAUSED != 0;
-    let play = flags & PLAYFUL != 0;
-    let demo = if preview {
+    let host = app.host;
+    let paused = app.paused;
+    let play = app.prefs.playful;
+    let size = app.prefs.size;
+    let excluded = target.is_some_and(|name| app.prefs.excluded.contains(name));
+    let demo = if app.preview {
         w!("停止試演")
     } else {
         w!("試演所有動作")
@@ -467,7 +578,16 @@ unsafe fn show_menu(host: HWND, flags: u32, size: u32, preview: bool) -> i32 {
             w!("暫停跟隨")
         },
     );
-    AppendMenuW(menu, if paused { MF_GRAYED } else { MF_STRING }, 2, demo);
+    AppendMenuW(
+        menu,
+        if paused || excluded {
+            MF_GRAYED
+        } else {
+            MF_STRING
+        },
+        2,
+        demo,
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, checked(!play), 3, w!("輕巧"));
     AppendMenuW(menu, checked(play), 4, w!("活潑"));
@@ -476,6 +596,15 @@ unsafe fn show_menu(host: HWND, flags: u32, size: u32, preview: bool) -> i32 {
     AppendMenuW(menu, checked(size == 1), 6, w!("標準"));
     AppendMenuW(menu, checked(size == 2), 7, w!("大"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    if let Some(name) = target {
+        let label: Vec<u16> = format!("在 {} 隱藏\0", name.replace('&', "&&"))
+            .encode_utf16()
+            .collect();
+        AppendMenuW(menu, checked(excluded), 9, label.as_ptr());
+    }
+    if app.save_failed {
+        AppendMenuW(menu, MF_GRAYED, 0, w!("部分設定無法儲存，僅本次有效"));
+    }
     AppendMenuW(menu, MF_STRING, 8, w!("結束 Inkstep"));
     let mut p = POINT::default();
     GetCursorPos(&mut p);
@@ -503,10 +632,92 @@ struct App {
     start: Instant,
     last: Instant,
     due: Option<Instant>,
-    size: u32,
-    flags: u32,
+    prefs: Preferences,
+    foreground: Foreground,
+    save_failed: bool,
+    paused: bool,
     preview: bool,
     raw: bool,
+}
+
+fn next_delay(raw: bool, paused: bool, buttons: u32, out: Output) -> u32 {
+    if paused {
+        return 0;
+    }
+    let limit = if !raw {
+        // Without raw events we must poll. Back off only when entirely hidden
+        // and motionless. Keep short timers during a drag and for animation.
+        if out.alpha == 0 && out.next_ms == 0 && buttons == 0 {
+            66
+        } else {
+            33
+        }
+    } else if out.alpha != 0 {
+        500
+    } else {
+        0
+    };
+    match (out.next_ms, limit) {
+        (0, n) | (n, 0) => n,
+        (a, b) => a.min(b),
+    }
+}
+
+// Pass a valid neutral view when no display was sampled. An invalid view
+// would reset the engine before it can carry the drag across a focus change.
+fn inhibited_input(edges: u32) -> Input {
+    let down = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN;
+    Input {
+        flags: INHIBITED,
+        right: 1000.,
+        bottom: 1000.,
+        scale: 1.,
+        buttons: u32::from(edges & down != 0),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn crossing_an_excluded_app_does_not_turn_mouse_up_into_a_paw() {
+    let mut engine = inkstep_core::Engine::default();
+    engine.update(inhibited_input(RI_MOUSE_LEFT_BUTTON_DOWN));
+    let mut active = Input {
+        x: 450.,
+        y: 450.,
+        flags: PLAYFUL,
+        buttons: 1,
+        now: 0.04,
+        ..inhibited_input(0)
+    };
+    assert_eq!(engine.update(active).alpha, 0);
+    active.now = 0.09;
+    active.buttons = 0;
+    assert_eq!(engine.update(active).alpha, 0);
+    active.x += 60.;
+    active.now = 0.15;
+    assert!(engine.update(active).alpha > 0);
+}
+
+#[test]
+fn hidden_wakeups_never_delay_animation_or_run_while_paused() {
+    let hidden = Output::default();
+    let moving = Output {
+        alpha: 255,
+        next_ms: 16,
+        ..hidden
+    };
+    let asleep = Output {
+        alpha: 255,
+        ..hidden
+    };
+    assert_eq!(next_delay(true, false, 0, hidden), 0);
+    assert_eq!(next_delay(true, false, 0, asleep), 500);
+    assert_eq!(next_delay(false, false, 0, hidden), 66);
+    assert_eq!(next_delay(false, false, 1, hidden), 33);
+    for raw in [true, false] {
+        assert_eq!(next_delay(raw, false, 0, moving), 16);
+        assert_eq!(next_delay(raw, true, 0, moving), 0);
+    }
 }
 
 impl App {
@@ -524,8 +735,10 @@ impl App {
             start,
             last: start,
             due: None,
-            size: 1,
-            flags: 0,
+            prefs: Preferences::load(),
+            foreground: Foreground::default(),
+            save_failed: false,
+            paused: false,
             preview: false,
             raw: false,
         };
@@ -556,17 +769,31 @@ impl App {
     }
 
     unsafe fn tick(&mut self, command: u32, edges: u32, scroll: f64) {
-        let mut frame = sample(edges).unwrap_or(Input {
-            flags: INHIBITED,
-            scale: 1.,
-            right: 1.,
-            bottom: 1.,
-            ..Default::default()
-        });
+        let fg = GetForegroundWindow();
+        self.foreground
+            .observe(fg, self.host, !self.prefs.excluded.is_empty());
+        let excluded = self
+            .foreground
+            .name
+            .as_ref()
+            .is_some_and(|name| self.prefs.excluded.contains(name));
+        // Do not sample the pointer, buttons, display or DPI while an
+        // exclusion is active. The next input checks the foreground again.
+        let mut frame = if self.paused || excluded {
+            None
+        } else {
+            sample(edges, fg, self.preview || command == PREVIEW)
+        }
+        .unwrap_or_else(|| inhibited_input(edges));
         self.last = Instant::now();
         frame.now = self.last.duration_since(self.start).as_secs_f64();
-        frame.size = self.size;
-        frame.flags |= self.flags;
+        frame.size = self.prefs.size;
+        if self.paused {
+            frame.flags |= PAUSED;
+        }
+        if self.prefs.playful {
+            frame.flags |= PLAYFUL;
+        }
         frame.scroll = scroll;
         frame.command = command;
         let out = self.pet.update(frame);
@@ -576,46 +803,40 @@ impl App {
         // While visible, occasionally check for a foreground full-screen switch
         // or cursor hidden by another app. Fall back to mouse-only polling if
         // raw input registration failed.
-        let limit = if !self.raw {
-            33
-        } else if out.alpha != 0 {
-            500
-        } else {
-            0
-        };
-        let next = match (out.next_ms, limit) {
-            (0, n) | (n, 0) => n,
-            (a, b) => a.min(b),
-        };
-        self.schedule(if self.flags & PAUSED != 0 { 0 } else { next });
+        self.schedule(next_delay(self.raw, self.paused, frame.buttons, out));
     }
 
     unsafe fn menu(&mut self) -> bool {
         self.overlay.hide();
         self.schedule(0);
         let mut command = 0;
-        let selection = show_menu(self.host, self.flags, self.size, self.preview);
+        let target = self.foreground.menu_target(self.host);
+        let selection = show_menu(self, target.as_deref());
         tray(self.host, self.icon, NIM_SETFOCUS, false);
         match selection {
             1 => {
-                self.flags ^= PAUSED;
-                let paused = self.flags & PAUSED != 0;
-                if paused {
+                self.paused = !self.paused;
+                if self.paused {
                     if self.raw {
                         listen(self.host, false);
                     }
                     self.raw = false;
-                    command = 2;
+                    command = CANCEL;
                 } else {
                     self.raw = listen(self.host, true);
                 }
-                tray(self.host, self.icon, NIM_MODIFY, paused);
+                tray(self.host, self.icon, NIM_MODIFY, self.paused);
             }
-            2 => command = if self.preview { 2 } else { 1 },
-            3 => self.flags &= !PLAYFUL,
-            4 => self.flags |= PLAYFUL,
-            n @ 5..=7 => self.size = (n - 5) as u32,
+            2 => command = if self.preview { CANCEL } else { PREVIEW },
+            3 | 4 => self.save_failed |= !self.prefs.set_playful(selection == 4),
+            n @ 5..=7 => self.save_failed |= !self.prefs.set_size((n - 5) as u32),
             8 => return false,
+            9 => {
+                if let Some(name) = target {
+                    self.save_failed |= !self.prefs.toggle_exclusion(name);
+                    command = CANCEL;
+                }
+            }
             _ => {}
         }
         self.tick(command, 0, 0.);
@@ -642,7 +863,7 @@ impl App {
                     WM_TIMER if msg.wParam == TIMER => {
                         KillTimer(self.host, TIMER);
                         self.due = None;
-                        if self.flags & PAUSED == 0 {
+                        if !self.paused {
                             self.tick(0, 0, 0.);
                         }
                         continue;
@@ -654,13 +875,16 @@ impl App {
                         continue;
                     }
                     RESTORE_TRAY => {
-                        if !tray(self.host, self.icon, NIM_ADD, self.flags & PAUSED != 0) {
+                        if !tray(self.host, self.icon, NIM_ADD, self.paused) {
                             break;
                         }
                         continue;
                     }
                     REFRESH => {
-                        if self.flags & PAUSED == 0 {
+                        if !self.paused {
+                            if !self.raw {
+                                self.raw = listen(self.host, true);
+                            }
                             self.tick(0, 0, 0.);
                         }
                         continue;

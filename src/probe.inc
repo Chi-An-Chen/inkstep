@@ -76,7 +76,7 @@
     BOOL audition = n == 5;
     BOOL active = moving || audition;
     const double secs = getenv("INK_SECONDS") ? atof(getenv("INK_SECONDS")) : 10.;
-    double duration = audition ? 13.65 : secs;
+    double duration = audition ? 26.05 : secs;
     if (n == 0)
         base.flags = Paused;
     if (n == 4)

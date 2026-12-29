@@ -1,4 +1,4 @@
-Third-party notices for Inkstep 0.1.0
+Third-party notices for Inkstep 0.2.0
 
 miniz_oxide-0.8.9
 MIT License

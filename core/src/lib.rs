@@ -4,15 +4,21 @@
 pub mod art;
 pub mod demo;
 mod geometry;
+mod gestures;
+mod rest;
 use art::Clip::{self, *};
 use demo::frame;
 use geometry::{Pt, View};
+use gestures::{Approach, Circle, Shake, Touch, Wheel};
+use rest::Rest;
 
 pub const PAUSED: u32 = 1;
 pub const PLAYFUL: u32 = 2;
 pub const INHIBITED: u32 = 4;
 /// Native host observed a drag even if the latest pointer sample caught up.
 pub const DRAGGING: u32 = 8;
+/// Native momentum packets are part of scrolling, never a new trick.
+pub const MOMENTUM: u32 = 16;
 pub const PREVIEW: u32 = 1;
 pub const CANCEL: u32 = 2;
 
@@ -57,43 +63,6 @@ struct Reaction {
     flip: bool,
     anchor: Pt,
 }
-#[derive(Default)]
-struct Shake {
-    leg: Pt,
-    turns: u8,
-    turn_at: f64,
-    locked_until: f64,
-}
-impl Shake {
-    fn feed(&mut self, delta: Pt, t: f64) -> bool {
-        if t < self.locked_until || delta.len() > 340. {
-            self.turns = 0;
-            self.leg = Pt::default();
-            return false;
-        }
-        if t - self.turn_at > 0.255 {
-            self.turns = 0;
-            self.leg = Pt::default();
-            self.turn_at = t;
-        }
-        if self.leg.dot(delta) < -0.53 * self.leg.len() * delta.len() && delta.len() > 2. {
-            if self.leg.len() >= 34. {
-                self.turns += 1;
-                self.turn_at = t;
-            }
-            self.leg = delta;
-        } else {
-            self.leg = self.leg + delta
-        }
-        if self.turns < 4 {
-            return false;
-        }
-        self.locked_until = t + 4.;
-        self.turns = 0;
-        true
-    }
-}
-
 /// All mutable tracking state is scoped to one pointer companion.
 #[derive(Default)]
 pub struct Engine {
@@ -116,8 +85,14 @@ pub struct Engine {
     grip: Pt,
     drag: bool,
     suppressed: Option<Pt>,
-    scroll_at: Option<f64>,
-    scroll_start: f64,
+    wheel: Wheel,
+    frozen: Output,
+    rest: Rest,
+    approach: Approach,
+    circle: Circle,
+    edge_cooldown: f64,
+    drowse_cooldown: f64,
+    playful: bool,
     reaction: Option<Reaction>,
     last_paw: Option<f64>,
     preview_at: Option<f64>,
@@ -126,6 +101,23 @@ pub struct Engine {
     parked: bool,
 }
 impl Engine {
+    // Switching displays, apps or Spaces invalidates coordinates and cancels
+    // every in-flight gesture. Keep only the variety and rate limits.
+    fn interrupt(&mut self) {
+        let mut next = Self::default();
+        self.rest.reset();
+        self.rest.flip = false;
+        next.rest = std::mem::take(&mut self.rest);
+        next.wheel.cool_until = self.wheel.cool_until;
+        next.shake.locked_until = self.shake.locked_until;
+        next.approach.cool_until = self.approach.cool_until;
+        next.circle.cool_until = self.circle.cool_until;
+        next.edge_cooldown = self.edge_cooldown;
+        next.drowse_cooldown = self.drowse_cooldown;
+        next.last_paw = self.last_paw;
+        *self = next;
+    }
+
     fn place(&mut self, v: View, p: Pt, t: f64) {
         self.view = Some(v);
         self.last = t;
@@ -144,13 +136,19 @@ impl Engine {
         self.velocity = Pt::default();
         self.running = false;
         self.parked = false;
+        self.rest.reset();
+        self.approach.cancel();
+        self.circle.cancel();
     }
     fn suppress(&mut self, p: Pt) {
         self.suppressed = Some(p);
         self.reaction = None;
         self.preview_at = None;
         self.velocity = Pt::default();
-        self.shake = Shake::default();
+        self.shake.cancel();
+        self.approach.cancel();
+        self.circle.cancel();
+        self.rest.reset();
     }
     fn act(&mut self, clip: Clip, start: f64, duration: f64, flip: bool, anchor: Pt) {
         self.reaction = Some(Reaction {
@@ -160,15 +158,35 @@ impl Engine {
             flip,
             anchor,
         });
-        self.moved_at = start;
+        if clip != Drowse {
+            self.moved_at = start;
+            self.meaningful = anchor;
+            self.rest.after_trick(clip, flip);
+        }
+        self.velocity = Pt::default();
+        self.still_at = Some(start);
+        self.rest_target = Some(self.center);
+        self.approach.cancel();
+        self.circle.cancel();
     }
+    /// A possible click freezes the current image. Never insert a standing
+    /// frame while the user is selecting text or the kitten is asleep.
     fn edges(&mut self, i: Input, v: View, p: Pt, playful: bool) -> Option<Output> {
         let t = i.now;
         let btn = i.buttons & 7;
         let prev = self.button;
         self.button = btn;
         if btn != 0 {
+            self.approach.cancel();
+            self.circle.cancel();
+            self.wheel.cancel();
             if prev == 0 {
+                if self
+                    .reaction
+                    .is_some_and(|a| matches!(a.clip, Pet | ChaseTail))
+                {
+                    self.reaction = None;
+                }
                 self.grip = p;
                 self.down_at = t;
                 self.drag = false;
@@ -176,22 +194,20 @@ impl Engine {
             self.drag |= i.flags & DRAGGING != 0
                 || (p - self.grip).len() > 3.
                 || t - self.down_at >= 0.18
-                || (btn != prev && prev != 0);
+                || (btn != prev && prev != 0)
+                || (!playful && btn & 2 != 0)
+                || self.reaction.is_some_and(|a| a.clip == EdgePeek);
             if self.drag {
                 self.suppress(p);
                 return Some(Output::default());
             }
-            // Do not move the cat during a possible text selection.
-            if self.parked || self.suppressed.is_some() {
+            if self.parked || self.suppressed.is_some() || !v.safe(self.center, p) {
                 return Some(Output::default());
             }
-            return Some(self.paint(
-                v,
-                p,
-                Stand.sprite(0, 0, self.preferred > 0.),
-                0.55,
-                ((0.181 - (t - self.down_at)) * 1000.).ceil().max(1.) as u32,
-            ));
+            return Some(Output {
+                next_ms: delay(0.181 - (t - self.down_at)),
+                ..self.frozen
+            });
         }
         if prev != 0 {
             if self.drag || (p - self.grip).len() > 3. || t - self.down_at >= 0.18 {
@@ -199,16 +215,27 @@ impl Engine {
                 self.drag = false;
                 return Some(Output::default());
             }
-            self.suppressed = None;
+            if self.suppressed.is_some() || (!playful && self.parked) {
+                // A quiet click is not an invitation to reappear.
+                return Some(Output::default());
+            }
             if self.parked || !v.safe(self.center, p) || (p - self.center).len() > v.side + 125. {
                 self.place(v, p, t);
             }
-            if self.last_paw.is_none_or(|last| t - last > 0.24) {
-                self.last_paw = Some(t);
+            let first = self.last_paw.is_none_or(|last| t - last > 0.36);
+            self.last_paw = Some(t);
+            if first && playful && t - self.moved_at >= 11. {
+                if t >= self.drowse_cooldown {
+                    self.act(Drowse, t, 1.05, self.rest.flip, p);
+                    self.drowse_cooldown = t + 5.;
+                }
+            } else if first && self.reaction.is_none_or(|a| t - a.start >= a.duration) {
                 let jump = prev & 4 != 0 || prev & 3 == 3;
-                // Keep the cat's gaze and tail on the same side when the
-                // button changes. Only the raised paw should switch sides.
-                let flip = self.center.0 > p.0;
+                let flip = if self.rest.seated {
+                    self.rest.flip
+                } else {
+                    self.center.0 > p.0
+                };
                 let paw = if (prev & 2 != 0) ^ flip {
                     OtherPaw
                 } else {
@@ -223,43 +250,44 @@ impl Engine {
                 );
             }
         }
-        if i.scroll != 0. {
-            let new_gesture = self.scroll_at.is_none_or(|s| t - s > 0.29);
-            if new_gesture && playful && self.scroll_at.is_none_or(|s| t - s > 0.85) {
-                self.scroll_start = t;
-                self.suppressed = None;
-                if self.parked || !v.safe(self.center, p) {
-                    self.place(v, p, t);
-                }
-                self.act(Roll, t, 0.76, i.scroll > 0., p);
-            }
-            self.scroll_at = Some(t);
-            if !playful || t - self.scroll_start > 0.46 {
-                self.suppress(p);
-                return Some(Output::default());
-            }
+        if i.scroll != 0. || i.flags & MOMENTUM != 0 {
+            self.wheel
+                .impulse(t, i.scroll, playful && i.flags & MOMENTUM == 0);
+            self.suppress(p);
         }
         if let Some(a) = self.suppressed {
-            if (a - p).len() < 14. {
+            let distance = (a - p).len();
+            let wake = if self.parked { 24. } else { 14. };
+            if distance >= wake || !playful {
+                self.wheel.cancel();
+            }
+            if distance < wake && !self.wheel.pending() {
                 return Some(Output::default());
             }
-            if let Some(left) = self
-                .scroll_at
-                .map(|at| at + 0.22 - t)
-                .filter(|&s| s > 0.00001)
-            {
+            let wait = self.wheel.wait(t);
+            if wait > 0.00001 {
                 return Some(Output {
-                    next_ms: (left * 1000.).ceil().max(1.) as u32,
+                    next_ms: delay(wait),
                     ..Output::default()
                 });
             }
             self.suppressed = None;
             self.place(v, p, t);
+            if self.wheel.pending() {
+                let flip = self.wheel.take_roll(t);
+                self.act(Roll, t, 0.76, flip, p);
+            }
         }
         None
     }
 
     pub fn update(&mut self, i: Input) -> Output {
+        let out = self.step(i);
+        self.frozen = out;
+        out
+    }
+
+    fn step(&mut self, i: Input) -> Output {
         let Some((v, p)) = View::from(i) else {
             *self = Self::default();
             return Output::default();
@@ -269,7 +297,7 @@ impl Engine {
         if i.flags & (PAUSED | INHIBITED) != 0 {
             let holding =
                 i.flags & PAUSED == 0 && (i.buttons & 7 != 0 || self.drag || self.button != 0);
-            *self = Self::default();
+            self.interrupt();
             self.drag = holding;
             return Output::default();
         }
@@ -291,6 +319,7 @@ impl Engine {
                 && i.command != CANCEL
                 && i.buttons == 0
                 && i.scroll == 0.
+                && i.flags & MOMENTUM == 0
             {
                 let (pos, sprite, next) = demo::sample(t - s, v);
                 self.center = v.clamp(pos + Pt(0., self.preview_offset));
@@ -298,17 +327,32 @@ impl Engine {
                 out.preview = true;
                 return out;
             }
-            *self = Self::default();
+            self.interrupt();
         }
         if self.view != Some(v) || t < self.last {
             // Carry a drag across monitor boundaries. Never flash on mouse-up.
             let drag = self.drag || self.button != 0;
-            *self = Self::default();
+            if t < self.last {
+                *self = Self::default();
+            } else {
+                self.interrupt();
+            }
             self.place(v, p, t);
             if drag {
                 self.button = i.buttons & 7;
                 self.drag = self.button != 0;
                 self.suppress(p);
+            }
+        }
+        if self.playful != playful {
+            self.playful = playful;
+            self.reaction = None;
+            self.wheel.cancel();
+            self.approach.cancel();
+            self.circle.cancel();
+            self.shake.cancel();
+            if self.parked && playful {
+                self.place(v, p, t);
             }
         }
         let dt = (t - self.last).clamp(0., 0.05);
@@ -319,45 +363,136 @@ impl Engine {
             return out;
         }
         if self.parked {
-            if (p - self.meaningful).len() < 8. {
+            if (p - self.meaningful).len() < 24. {
                 return Output::default();
             }
             self.place(v, p, t);
         }
 
-        if playful && self.shake.feed(delta, t) {
+        let elapsed = t - self.moved_at;
+        // Allow small steps toward the resting cat without moving the
+        // pointer's protected zone. Larger crossings go to normal avoidance.
+        let contact = if v.safe(self.center, p) {
+            Some(self.center)
+        } else if playful && self.rest.seated {
+            v.contact(p, self.center)
+                .filter(|q| (*q - self.center).len() <= 8.)
+        } else {
+            None
+        };
+        // The start of a loop may look like slow petting. Keep tracking
+        // the arc even while the individual approach samples hold a pose.
+        let loop_complete = playful && self.circle.feed(p, delta, t);
+        let approaching = playful
+            && !loop_complete
+            && self.rest.seated
+            && (0.72..4.2).contains(&elapsed)
+            && contact.is_some()
+            && self.reaction.is_none()
+            && self.frozen.alpha > 0;
+        match self.approach.sample(t, p, delta, self.center, approaching) {
+            Touch::Hold => {
+                self.center = contact.unwrap();
+                self.rest_target = Some(self.center);
+                return self.paint(
+                    v,
+                    p,
+                    self.frozen.sprite,
+                    self.frozen.alpha as f64 / 255.,
+                    48,
+                );
+            }
+            Touch::Pet => self.act(Pet, t, 1.18, self.center.0 > p.0, p),
+            Touch::Follow => {}
+        }
+        let safe = v.safe(self.center, p);
+        if loop_complete {
+            if !safe {
+                self.place(v, p, t);
+            }
+            self.act(ChaseTail, t, 1.64, self.center.0 > p.0, p);
+        } else if playful && self.shake.feed(delta, t) {
+            if !safe {
+                self.place(v, p, t);
+            }
             self.act(Dizzy, t, 1.37, false, p);
         }
-        // Track displacement from a stable anchor, not accumulated sensor noise.
-        let moved = (p - self.meaningful).len() > 7.;
-        if moved
-            && playful
-            && t - self.moved_at > 11.
-            && (p - self.meaningful).len() < 52.
+
+        // Compare to a stable anchor, not accumulated sensor noise.
+        let distance = (p - self.meaningful).len();
+        if playful
+            && elapsed >= 11.
+            && safe
             && self.reaction.is_none()
+            && t >= self.drowse_cooldown
+            && (4.0..=7.0).contains(&distance)
+            && delta.len() > 0.5
         {
-            self.act(CurlUp, t, 0.29, self.center.0 > p.0, p);
+            self.act(Drowse, t, 1.05, self.rest.flip, p);
+            self.drowse_cooldown = t + 5.;
         }
-        if moved {
-            self.meaningful = p;
-            self.moved_at = t;
-            self.still_at = None;
-            self.rest_target = None;
+        if distance > 7. {
+            if playful && t - self.moved_at >= 11. && distance < 52. && safe {
+                self.act(CurlUp, t, 0.32, self.rest.flip, p);
+            } else {
+                self.meaningful = p;
+                self.moved_at = t;
+                self.still_at = None;
+                self.rest_target = None;
+                self.rest.move_again(t);
+            }
         }
         let idle = t - self.moved_at;
-        let reaction = self.reaction.filter(|a| {
-            t - a.start < a.duration
-                && (p - a.anchor).len() < if a.clip == Dizzy { 145. } else { 38. }
-        });
-        self.reaction = reaction;
-        let fade_in = (0.42 + (t - self.awake_at) * 5.8).min(1.);
-        if let Some(a) = reaction {
-            let mut phase = (t - a.start) / a.duration;
-            if a.clip == CurlUp {
-                phase = 0.999 * (1. - phase);
+        // A genuine edge dwell, away from both hot corners. Never use a
+        // desktop coordinate off the active work area, even for a half face.
+        if playful
+            && (0.65..1.0).contains(&idle)
+            && t >= self.edge_cooldown
+            && self.rest.available()
+            && self.reaction.is_none()
+            && v.peek(p).is_some()
+        {
+            self.act(EdgePeek, t, 1.35, p.0 > v.wh.0 * 0.5, p);
+            self.edge_cooldown = t + 15.;
+        }
+        let mut fade_in = (0.25 + (t - self.awake_at) * 6.25).min(1.);
+        if let Some(a) = self.reaction {
+            let age = t - a.start;
+            let shift = (p - a.anchor).len();
+            if a.clip == EdgePeek {
+                if age < a.duration && shift < 7. {
+                    if let Some(center) = v.peek(p) {
+                        let opacity = (age / 0.14).min((a.duration - age) / 0.18).clamp(0., 1.);
+                        return self.paint_at(
+                            v,
+                            p,
+                            center,
+                            EdgePeek.sprite(0, frame(EdgePeek, age / a.duration), a.flip),
+                            opacity,
+                            35,
+                        );
+                    }
+                }
+                self.awake_at = t;
+                fade_in = 0.25;
+            } else {
+                let cancel = match a.clip {
+                    Dizzy => 145.,
+                    Drowse => 7.,
+                    Pet => 12.,
+                    _ => 38.,
+                };
+                if age < a.duration && shift < cancel && v.safe(self.center, p) {
+                    let mut phase = age / a.duration;
+                    if a.clip == CurlUp {
+                        phase = 0.999 * (1. - phase);
+                    }
+                    let sprite = a.clip.sprite(0, frame(a.clip, phase), a.flip);
+                    let next = (a.duration * 1000. / a.clip.frames() as f64).floor() as u32;
+                    return self.paint(v, p, sprite, fade_in, next.clamp(16, 50));
+                }
             }
-            let sprite = a.clip.sprite(0, frame(a.clip, phase), a.flip);
-            return self.paint(v, p, sprite, fade_in, 25);
+            self.reaction = None;
         }
         if !playful && idle >= 3.15 {
             self.parked = true;
@@ -368,6 +503,12 @@ impl Engine {
         } else {
             ((3.15 - idle) / 0.45).min(1.)
         };
+        self.follow(v, p, delta, dt, idle, fade * fade_in)
+    }
+
+    fn follow(&mut self, v: View, p: Pt, delta: Pt, dt: f64, idle: f64, opacity: f64) -> Output {
+        let playful = self.playful;
+        let t = self.last;
         let center_before = self.center;
         let rest =
             idle > 0.26 || self.still_at == Some(self.awake_at) && self.rest_target.is_some();
@@ -443,6 +584,9 @@ impl Engine {
         let distance = (self.center - center_before).len();
         let vel = self.velocity.len();
         self.running = vel > if self.running { 360. } else { 520. };
+        if self.running {
+            self.rest.note_run(t, vel);
+        }
         if vel > 20. {
             let desired = self.velocity.heading();
             let turn = (desired - self.heading + 8.).rem_euclid(16.) - 8.;
@@ -462,48 +606,47 @@ impl Engine {
                 (clip.sprite(heading, frame(clip, self.travel), false), 16)
             } else {
                 let still = t - *self.still_at.get_or_insert(t);
-                if still < 0.205 && t - self.awake_at > 0.215 {
-                    (
-                        Brake.sprite(heading, frame(Brake, still / 0.205), false),
-                        32,
-                    )
-                } else if idle < 0.57 {
-                    let blink = (1. - (idle - 0.382).abs() / 0.095).clamp(0., 1.);
-                    (
-                        Stand.sprite(heading, (blink * 4.).round() as u32, false),
-                        32,
-                    )
-                } else if !playful || idle < 4.2 {
-                    (Sit.sprite(0, frame(Sit, (idle - 0.57) / 3.63), flip), 85)
-                } else if idle < 6.8 {
-                    (Wash.sprite(0, frame(Wash, (idle - 4.2) / 2.6), flip), 57)
-                } else if idle < 8.2 {
-                    (Peek.sprite(0, frame(Peek, (idle - 6.8) / 1.4), flip), 54)
-                } else if idle < 10.2 {
-                    (
-                        Stretch.sprite(0, frame(Stretch, (idle - 8.2) / 2.), flip),
-                        43,
-                    )
-                } else if idle < 11. {
-                    (
-                        CurlUp.sprite(0, frame(CurlUp, (idle - 10.2) / 0.8), flip),
-                        48,
-                    )
-                } else if idle < 23. {
-                    (Sleep.sprite(0, frame(Sleep, (idle - 11.) / 6.), flip), 250)
+                let braking = self.still_at != Some(self.awake_at);
+                let settle_at = if braking { 0.205 } else { 0.30 };
+                if !self.rest.seated && still < settle_at {
+                    if braking {
+                        (
+                            Brake.sprite(heading, frame(Brake, still / settle_at), false),
+                            32,
+                        )
+                    } else {
+                        (
+                            Stand.sprite(heading, 0, flip),
+                            delay(settle_at - still).min(85),
+                        )
+                    }
+                } else if !self.rest.seated && still < settle_at + 0.30 {
+                    self.rest.settle(heading, (still - settle_at) / 0.30, flip)
                 } else {
-                    (Sleep.sprite(0, 0, flip), 0)
+                    self.rest.seated = true;
+                    self.rest.sitting(t, idle, playful)
                 }
             };
-        if fade < 1. || fade_in < 1. {
+        if opacity < 1. {
             interval = 24
         }
-        self.paint(v, p, sprite, fade * fade_in, interval)
+        self.paint(v, p, sprite, opacity, interval)
     }
 
     fn paint(&self, v: View, p: Pt, sprite: u32, opacity: f64, next_ms: u32) -> Output {
-        let tl = v.origin + (self.center - Pt(v.side * 0.5, v.side * 0.5)) * v.scale;
-        let safe = v.safe(self.center, p);
+        self.paint_at(v, p, self.center, sprite, opacity, next_ms)
+    }
+    fn paint_at(
+        &self,
+        v: View,
+        p: Pt,
+        center: Pt,
+        sprite: u32,
+        opacity: f64,
+        next_ms: u32,
+    ) -> Output {
+        let tl = v.origin + (center - Pt(v.side * 0.5, v.side * 0.5)) * v.scale;
+        let safe = v.safe(center, p);
         Output {
             x: tl.0.round(),
             y: tl.1.round(),
@@ -518,4 +661,8 @@ impl Engine {
             preview: false,
         }
     }
+}
+
+fn delay(seconds: f64) -> u32 {
+    (seconds * 1000.).ceil().max(1.) as u32
 }

@@ -7,6 +7,7 @@ The [MIT license](LICENSE) covers Inkstep's general-purpose software and its tex
 | Reserved work | Location |
 | --- | --- |
 | Black cat design, procedural model, poses and animation curves | [assets/kitten.rs](https://github.com/Chi-An-Chen/inkstep/blob/main/assets/kitten.rs) |
+| App icon portrait and tile | [assets/icon.rs](https://github.com/Chi-An-Chen/inkstep/blob/main/assets/icon.rs), `docs/Inkstep-icon.png` |
 | Menu bar cat silhouette | [assets/menu-icon.inc](https://github.com/Chi-An-Chen/inkstep/blob/main/assets/menu-icon.inc) |
 | Rendered frames and application icons | `assets/ink.pack`, `assets/Inkstep.icns`, `assets/Inkstep.ico` |
 | Animated preview | [docs/Inkstep.gif](https://github.com/Chi-An-Chen/inkstep/blob/main/docs/Inkstep.gif) |

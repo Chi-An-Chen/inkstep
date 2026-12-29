@@ -3,7 +3,9 @@
 use inkstep_core::art::{MIRROR, SIDE};
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 const PACK: &[u8] = include_bytes!("../assets/ink.pack");
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+// One breathing cycle needs 24 × 160 × 160 × 4 bytes on the Mac. Keeping
+// it intact avoids evicting the next frame just before the second cycle.
+const MAX_BYTES: usize = 3 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32;
 struct Tile {
     sprite: u32,
@@ -14,6 +16,8 @@ struct Tile {
 pub(crate) struct Atlas {
     tiles: std::collections::VecDeque<Tile>,
     bytes: usize,
+    #[cfg(test)]
+    decodes: usize,
 }
 fn number(offset: usize) -> usize {
     u32::from_le_bytes(PACK[offset..offset + 4].try_into().unwrap()) as usize
@@ -75,6 +79,10 @@ impl Atlas {
                 self.tiles.push_front(tile);
             }
         } else {
+            #[cfg(test)]
+            {
+                self.decodes += 1;
+            }
             let data = resize(decode(sprite), side);
             while self.tiles.len() >= MAX_ENTRIES || self.bytes + data.len() > MAX_BYTES {
                 self.bytes -= self.tiles.pop_back().unwrap().data.len();
@@ -115,6 +123,20 @@ mod tests {
             }
             assert!(filled > 500);
         }
+    }
+    #[test]
+    fn second_breath_uses_only_the_decoded_frames() {
+        let mut cache = Atlas::default();
+        let sleep = inkstep_core::art::Clip::Sleep;
+        for _ in 0..2 {
+            for i in 0..sleep.frames() {
+                cache.pixels(sleep.sprite(0, i, true), SIDE);
+            }
+        }
+        assert_eq!(cache.decodes, sleep.frames() as usize);
+        cache.clear();
+        assert!(cache.tiles.is_empty());
+        assert_eq!(cache.bytes, 0);
     }
     #[test]
     fn cache_is_bounded_at_large_scale() {

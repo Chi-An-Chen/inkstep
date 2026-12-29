@@ -17,4 +17,12 @@ for size in 16 32 128 256 512; do
   done
 done
 iconutil -c icns "$icons" -o assets/Inkstep.icns
-ffmpeg -loglevel error -y -i "$root/portrait.tga" -vf "scale=128:128:flags=lanczos" -frames:v 1 assets/Inkstep.ico
+cp "$icons/icon_256x256.png" docs/Inkstep-icon.png
+# Windows picks the closest native resource for the tray and Explorer.
+win=()
+index=0
+for size in 16 20 24 32 40 48 64 96 128 256; do
+  win+=(-map 0:v -filter:v:$index "scale=$size:$size:flags=lanczos")
+  index=$((index + 1))
+done
+ffmpeg -loglevel error -y -i "$root/portrait.tga" "${win[@]}" -c:v png -pix_fmt rgba assets/Inkstep.ico

@@ -170,7 +170,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     return NO;
 }
 - (void)listen:(BOOL)on {
-    if (!on) {
+    if (!on || _blockedBySpace) {
         if (_motion)
             [NSEvent removeMonitor:_motion];
         _motion = nil;
@@ -230,7 +230,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         return;
     } // Controlled motion comes from the internal trajectory.
 #endif
-    if (_menuOpen || _asleep || (_flags & Paused) || _excluded)
+    if (_menuOpen || _asleep || (_flags & Paused) || _excluded || _blockedBySpace)
         return;
     _events++;
     BOOL dragging = event.type == NSEventTypeLeftMouseDragged ||
@@ -243,7 +243,9 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     _dragging = dragging;
     if (event.type == NSEventTypeScrollWheel) {
         double t = clockNow();
-        if (t - _lastScroll < 0.023)
+        // A momentum edge cancels any pending short-wheel reaction, even
+        // when it falls inside the throttling window.
+        if (!(event.momentumPhase & NSEventPhaseBegan) && t - _lastScroll < 0.023)
             return;
         _lastScroll = t;
     }
@@ -306,6 +308,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 - (void)refreshEnvironment:(NSNotification *)note {
     _display = nil;
     _dragging = NO;
+    BOOL wasBlocked = _blockedBySpace;
     _blockedBySpace =
         (NSApp.currentSystemPresentationOptions & NSApplicationPresentationFullScreen) != 0;
     if (note) {
@@ -316,6 +319,9 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         ink_tick(_pet, &stop, &ignored);
         _preview = NO;
     }
+    // App and Space notifications keep working even with no mouse monitors.
+    if (wasBlocked != _blockedBySpace)
+        [self listen:!_blockedBySpace];
 }
 - (void)frontAppChanged:(NSNotification *)notification {
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -389,6 +395,8 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
                 buttons &= ~4u;
             break;
         case NSEventTypeScrollWheel:
+            if (event.momentumPhase != NSEventPhaseNone)
+                flags |= Momentum;
             scroll = fabs(event.scrollingDeltaY) > fabs(event.scrollingDeltaX) ? event.scrollingDeltaY
                                                                                : event.scrollingDeltaX;
             break;
@@ -439,10 +447,15 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [_window setFrame:panel display:NO];
         _moves++;
     }
+    NSRect frame = NSOffsetRect(sprite, -panel.origin.x, -panel.origin.y);
+    float opacity = o.alpha / 255.f;
+    if (_window.visible && _lastSprite == o.sprite && NSEqualRects(_layer.frame, frame) &&
+        _layer.opacity == opacity)
+        return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _layer.frame = NSOffsetRect(sprite, -panel.origin.x, -panel.origin.y);
-    _layer.opacity = o.alpha / 255.f;
+    _layer.frame = frame;
+    _layer.opacity = opacity;
     // Keep the source at its authored resolution. Let the compositor sample
     // directly into the layer's logical size, including on mixed-DPI screens.
     const uint32_t px = 160;

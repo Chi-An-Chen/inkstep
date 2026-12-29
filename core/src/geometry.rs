@@ -86,6 +86,19 @@ impl View {
         let r = self.side * 0.5 + 2.;
         d.0.abs() >= r + 48. || d.1.abs() >= r + 20.
     }
+    pub fn peek(self, p: Pt) -> Option<Pt> {
+        let r = self.side * 0.5 + 1.;
+        if p.0.min(self.wh.0 - p.0) > 6. || p.1.min(self.wh.1 - p.1) < 2. * r + 48. {
+            return None;
+        }
+        let x = if p.0 < self.wh.0 * 0.5 {
+            r
+        } else {
+            self.wh.0 - r
+        };
+        let q = Pt(x, p.1 - r - 46.);
+        (self.safe(q, p) && self.clamp(q) == q).then_some(q)
+    }
     pub fn contact(self, p: Pt, q: Pt) -> Option<Pt> {
         let (x, y) = (self.side * 0.5 + 50.25, self.side * 0.5 + 22.25);
         [

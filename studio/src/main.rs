@@ -59,15 +59,11 @@ fn main() {
                 tga(
                     &out.join(format!("{i:02}.tga")),
                     n,
-                    &kitten::render(clip, d, t, n, 3, false),
+                    &kitten::render(clip, d, t, n, 3),
                 );
             }
         }
-        "icon" => tga(
-            out,
-            1024,
-            &kitten::render(Clip::Stand, 0, 0., 1024, 2, true),
-        ),
+        "icon" => tga(out, 1024, &kitten::icon::render(1024)),
         "bake" => bake(out),
         _ => panic!("unknown studio command"),
     }
@@ -92,7 +88,7 @@ fn bake(out: &Path) {
             scope.spawn(move || {
                 for (&(clip, d, f), data) in tasks.iter().zip(slots.iter_mut()) {
                     let t = f as f32 / clip.frames() as f32;
-                    let mut pixels = kitten::render(clip, d, t, SIDE, 3, false);
+                    let mut pixels = kitten::render(clip, d, t, SIDE, 3);
                     for row in pixels.as_chunks_mut::<{ 4 * SIDE }>().0 {
                         for k in (4..row.len()).rev() {
                             row[k] = row[k].wrapping_sub(row[k - 4]);

@@ -37,12 +37,12 @@
     BOOL paused = (_flags & Paused) != 0;
     BOOL playful = (_flags & Playful) != 0;
     [self add:paused ? @"繼續跟隨" : @"暫停跟隨" tag:1 checked:NO];
-    NSMenuItem *demo = [self add:_preview ? @"停止試演" : @"試演所有動作   ·   14 秒" tag:2 checked:NO];
+    NSMenuItem *demo = [self add:_preview ? @"停止試演" : @"試演所有動作   ·   26 秒" tag:2 checked:NO];
     demo.enabled = !paused && !_excluded && !_blockedBySpace;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"互動"]];
     [self add:@"輕巧   ·   閱讀時淡出" tag:3 checked:!playful];
-    [self add:@"活潑   ·   翻滾、洗臉、打盹" tag:4 checked:playful];
+    [self add:@"活潑   ·   討摸、踩奶、打盹" tag:4 checked:playful];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"大小"]];
     [self add:@"小" tag:5 checked:_size == 0];
@@ -59,7 +59,7 @@
 }
 - (void)menuDidClose:(NSMenu *)menu {
     _menuOpen = NO;
-    if (!(_flags & Paused) && !_excluded)
+    if (!(_flags & Paused) && !_excluded && !_blockedBySpace)
         [self schedule:45];
 }
 - (void)choose:(NSMenuItem *)item {
