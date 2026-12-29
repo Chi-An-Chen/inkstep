@@ -332,3 +332,92 @@
     [self hide];
     [NSApp terminate:nil];
 }
+
+// One minute of scripted activity. Schedule at input boundaries or the
+// engine's next deadline. A sleeping pet has no per-frame test timer.
+- (void)startSoak {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    const char *value = getenv("INK_SECONDS");
+    _soakDuration = value ? fmax(1., atof(value)) : 120.;
+    _soakStart = clockNow();
+    printf("elapsed,ticks,visible_samples,image_updates,panel_moves,violations\n");
+    [self stepSoak];
+}
+- (void)stepSoak {
+    double elapsed = clockNow() - _soakStart;
+    if (elapsed >= _soakDuration || elapsed >= 60. * (1 + floor(_lastInput / 60.))) {
+        printf("%.3f,%lu,%lu,%lu,%lu,%lu\n", elapsed, (unsigned long)_ticks,
+               (unsigned long)_soakFrames, (unsigned long)_images, (unsigned long)_moves,
+               (unsigned long)_soakErrors);
+    }
+    if (elapsed >= _soakDuration) {
+        [NSApp terminate:nil];
+        return;
+    }
+    _lastInput = elapsed;
+    NSScreen *screen = NSScreen.screens.firstObject;
+    if (!screen) {
+        fprintf(stderr, "No display available for offscreen geometry.\n");
+        [NSApp terminate:nil];
+        return;
+    }
+    NSRect work = screen.visibleFrame;
+    InkInput i = {.now = elapsed, .x = NSMidX(work), .y = -NSMidY(work),
+                  .left = NSMinX(work), .top = -NSMaxY(work), .right = NSMaxX(work),
+                  .bottom = -NSMinY(work), .scale = 1., .size = 1};
+    double t = fmod(elapsed, 60.);
+    double next = 60.;
+    if (t < 8.) {
+        i.x += 128. * sin(t * 3.3) + 22. * sin(t * 7.7);
+        i.y += 55. * cos(t * 4.1);
+        next = fmin(8., t + 1. / 60.);
+    } else if (t < 9.) {
+        i.buttons = 1;
+        i.flags = Dragging;
+        i.x += 120. * (t - 8.);
+        next = fmin(9., t + 1. / 60.);
+    } else if (t < 10.) {
+        i.scroll = 1.;
+        next = fmin(10., t + 0.035);
+    } else if (t < 16.) {
+        i.x += 100.;
+        next = 16.;
+    } else if (t < 22.) {
+        i.flags = Playful;
+        i.x += 48. * sin((t - 16.) * 7.);
+        i.y += 48. * cos((t - 16.) * 7.);
+        next = fmin(22., t + 1. / 60.);
+    } else if (t < 49.) {
+        i.flags = Playful;
+        next = 49.;
+    } else if (t < 49.07) {
+        i.flags = Playful;
+        i.buttons = 1;
+        next = 49.07;
+    } else if (t < 51.) {
+        i.flags = Playful;
+        next = 51.;
+    } else {
+        i.x -= 145.;
+    }
+    InkOutput o;
+    ink_tick(_pet, &i, &o);
+    ++_ticks;
+    [self present:o screen:screen];
+    if (o.alpha) {
+        ++_soakFrames;
+        double dx = fmax(o.x - i.x, i.x - o.x - o.side);
+        double dy = fmax(o.y - i.y, i.y - o.y - o.side);
+        if ((dx < 48. && dy < 20.) || i.scroll || (i.flags & Dragging) || !_layer.contents ||
+            !NSContainsRect(work, NSMakeRect(o.x, -o.y - o.side, o.side, o.side)))
+            ++_soakErrors;
+    }
+    if (_window.visible || _global || _motion || _local || _status)
+        ++_soakErrors;
+    double delay = fmin(next - t, _soakDuration - elapsed);
+    if (o.next_ms)
+        delay = fmin(delay, o.next_ms / 1000.);
+    [NSTimer scheduledTimerWithTimeInterval:fmax(0.001, delay)
+                                    repeats:NO
+                                      block:^(NSTimer *timer) { [self stepSoak]; }];
+}

@@ -69,7 +69,9 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     NSUInteger _ticks, _moves, _images, _events, _hidden, _shown;
 #ifdef INK_PROBE
     id _bench;
-    BOOL _runningTrace;
+    BOOL _runningTrace, _offscreen;
+    double _soakStart, _soakDuration;
+    NSUInteger _soakFrames, _soakErrors;
 #endif
 }
 - (void)setupMenu;
@@ -84,6 +86,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 - (void)refreshEnvironment:(NSNotification *)notification;
 #ifdef INK_PROBE
 - (BOOL)beginProbe;
+- (void)startSoak;
 - (void)reportInput:(InkInput)i result:(InkOutput)o event:(NSEvent *)e;
 #endif
 @end
@@ -119,6 +122,15 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     _layer.opaque = NO;
     _layer.minificationFilter = kCAFilterTrilinear;
     [_window.contentView.layer addSublayer:_layer];
+#ifdef INK_PROBE
+    // This opt-in test exercises the actual host and atlas off screen. It
+    // never creates a status item or registers for real pointer input.
+    if (getenv("INK_PROBE") && strcmp(getenv("INK_PROBE"), "soak") == 0) {
+        _offscreen = YES;
+        [self startSoak];
+        return;
+    }
+#endif
     [self setupMenu];
 #ifdef INK_PROBE
     if ([self beginProbe])
@@ -449,7 +461,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     }
     NSRect frame = NSOffsetRect(sprite, -panel.origin.x, -panel.origin.y);
     float opacity = o.alpha / 255.f;
-    if (_window.visible && _lastSprite == o.sprite && NSEqualRects(_layer.frame, frame) &&
+    BOOL presented = _window.visible;
+#ifdef INK_PROBE
+    presented |= _offscreen && _layer.contents != nil;
+#endif
+    if (presented && _lastSprite == o.sprite && NSEqualRects(_layer.frame, frame) &&
         _layer.opacity == opacity)
         return;
     [CATransaction begin];
@@ -468,6 +484,10 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         _images++;
     }
     [CATransaction commit];
+#ifdef INK_PROBE
+    if (_offscreen)
+        return;
+#endif
     if (!_window.visible) {
         [_window orderFrontRegardless];
         _shown++;

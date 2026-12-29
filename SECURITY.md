@@ -15,7 +15,7 @@ For ordinary bugs, include the platform, app revision, display scaling, interact
 
 ## Optional developer diagnostics
 
-A macOS build compiled with the `probe` feature can print event types, mouse-button state, display geometry, timing and process statistics. The `check` mode can write an image of Inkstep's own layer when an explicit `INK_SNAPSHOT` path is supplied. Use a new path and review the output before sharing it. The separate measurement helper reads counters for the PID and executable path you supply.
+A macOS build compiled with the `probe` feature can print event types, mouse-button state, display geometry, timing and process statistics. The `check` mode can write an image of Inkstep's own layer when an explicit `INK_SNAPSHOT` path is supplied. Use a new path and review the output before sharing it. The opt-in `soak` mode runs a synthetic test without showing the window, creating a menu item or registering mouse monitors. The separate measurement helper reads counters for the PID and executable path you supply.
 
 ## 安全通報與隱私
 
