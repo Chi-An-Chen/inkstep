@@ -9,17 +9,20 @@ A useful bug report includes a short mouse gesture, the mode, the expected resul
 | Area | Entry point |
 | --- | --- |
 | Timing, gestures and wake-up behavior | [Rust state machine](core/src/lib.rs) |
+| Wheel, approach, loop and shake detection | [Gesture recognition](core/src/gestures.rs) |
+| Settle, rest rotation and sleep | [Idle behavior](core/src/rest.rs) |
 | Pointer clearance and monitor edges | [Geometry](core/src/geometry.rs) |
 | Decoded frames and cache limits | [Atlas](src/atlas.rs) |
 | AppKit overlay, settings and wake-up | [macOS host](src/host.m) |
 | Win32 window, Raw Input and tray menu | [Windows host](src/windows.rs) |
+| Windows preferences and exclusion names | [Settings](src/windows/preferences.rs) |
 | General-purpose offline rasterizer | [Renderer](studio/src/render.rs) |
 
 The [software license](LICENSE) and [artwork terms](ARTWORK.md) have different scopes. Please keep software-only patches independent of the reserved character design. If a change touches artwork, describe its provenance and permissions.
 
 ## Verification
 
-Run from the workspace root with Rust stable and the platform's native development tools. The [pointer tests](core/tests/pointer.rs) use synthetic coordinates and monotonic time. They do not move the real cursor.
+Run from the workspace root with Rust stable and the platform's native development tools. The [pointer tests](core/tests/pointer.rs) and [timed interaction traces](core/tests/workflows.rs) use synthetic coordinates and monotonic time. They do not move the real cursor.
 
 ```sh
 cargo fmt --all -- --check

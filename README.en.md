@@ -1,12 +1,14 @@
+<img src="docs/Inkstep-icon.png" width="94" height="94" align="right" alt="Inkstep">
+
 # Inkstep
 
 [繁體中文](README.md) · [Development](CONTRIBUTING.md) · [Privacy and security](SECURITY.md)
 
-A small black cat follows your mouse. Click to get a paw tap, drag to select text and the cat steps out of the way. The system pointer keeps its normal shape and click position. Clicks pass through the cat and its shadow.
+A small black cat follows your mouse. Watch it turn to look at you, tuck its paws into a loaf, or step aside when you drag to select text. The system pointer keeps its normal shape and click position. Clicks pass through the cat and its shadow.
 
 ![Inkstep walks, runs, reaches out with each paw, rolls over and curls up for a nap](docs/Inkstep.gif)
 
-**0.1.0 preview.** Build from source. The app menus are in Traditional Chinese. The two native desktop apps share a Rust motion engine.
+**0.2.0 preview.** Build from source. The app menus are in Traditional Chinese. The two native desktop apps share a Rust motion engine.
 
 | Target | Status | Controls |
 | --- | --- | --- |
@@ -40,29 +42,37 @@ Use the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. 
 .\dist\Inkstep-Windows-x64\Inkstep-Windows-x64.exe
 ```
 
-## Mouse gestures
+## Meet the cat
 
-Choose **試演所有動作** for a 14-second preview. A click or scroll cancels it. The preview only moves the cat.
+From the cat menu, choose **試演所有動作** to watch all 25 clips in 26 seconds. A click or scroll stops the preview. Your system pointer stays under your control.
 
-| Action | Response |
+**輕巧 · Quiet** is the default. The cat follows, brakes, turns to sit and fades out after about three seconds. Small corrections and clicks in place leave it hidden. Move about 24 logical units to bring it back. Right clicks and scrolling clear the area.
+
+**活潑 · Playful** adds the gestures below. Start near the middle of the screen and let the kitten sit down.
+
+| Gesture | Response |
 | --- | --- |
-| Move or reverse direction | The cat turns, walks or runs, then brakes and sits |
-| Tap the left or right button | The matching paw waves on release |
-| Tap the middle button | Both paws jump up |
-| Drag or hold for about 180 ms | The cat hides and waits for about 14 logical units of motion after release |
-| **輕巧** · Quiet, default | Scrolling hides the cat. It fades out after about three seconds at rest |
-| **活潑** · Playful | A short scroll triggers a roll. Longer scrolling hides the cat. Shake the pointer for a dizzy spin |
-| Stay still in Playful mode | The cat washes its face, tilts its head, stretches and falls asleep after about 11 seconds |
+| Approach slowly, then stop for about 0.3 seconds, leaving space between the pointer and the cat | The kitten leans into a head rub, folds its ears and smiles |
+| Draw a small circle in either direction in about 0.4–1.8 seconds, around 80 points across | It turns to chase its tail |
+| Rest by the left or right work-area edge for about 0.7 seconds, away from corners | A curious face peeks around the edge |
+| Stop after a quick dash | A crouch, wiggle and tiny pounce, or a little paw flick |
+| Tap left, right or middle | A matching paw wave, or a two-paw jump for the middle button |
+| Scroll briefly, then pause | A roll after the gesture ends. Longer scrolling keeps the cat out of view |
+| Shake the pointer back and forth with wide strokes | A dizzy spin |
+| Rest for about four seconds | One of several responses including kneading, tucking into a loaf, yawning, washing, tilting or stretching. Sometimes the cat just sits |
+| Let the cat sleep after about 11 seconds, then tap or nudge very slightly | One sleepy eye opens. A larger movement wakes the cat |
 
-Both modes are silent. Choose **小**, **標準** or **大** for size, **暫停跟隨** to pause, **繼續跟隨** to resume and **結束 Inkstep** to quit. On macOS, **在 … 隱藏** hides the cat in the foreground app. Return to that app and uncheck the item to restore it.
+Both modes are silent. Dragging or holding a button for about 180 ms hides the kitten until you move again. Short cooldowns prevent repeated tricks. Pointer clearance comes first.
+
+Choose **小**, **標準** or **大** for size, **暫停跟隨** to pause, **繼續跟隨** to resume and **結束 Inkstep** to quit. **在 … 隱藏** excludes the foreground app. Return to it and uncheck the item to restore the cat. Windows exclusions apply to all executables with the same file name.
 
 ## Limits and privacy
 
-The cat leaves a 48-point margin on either side of the pointer and 20 points above and below, in logical units. It can still cover content beyond this margin. Pause before sharing a screen if you need the cat to stay out of the capture.
+The cat leaves 48 logical units to each side of the pointer and 20 above and below. Large tooltips can extend beyond this area. Pause before screen sharing if you need the cat to stay out of the capture.
 
-The app processes mouse events locally, with no network traffic, keystroke capture, screen recording or stored pointer paths in the regular build. macOS uses the foreground app name and bundle identifier for exclusions. Windows uses window geometry, style, class, menu state and cursor visibility. Mac settings persist locally. Windows settings last for one session. If Windows Raw Input registration fails, polling still supports movement and button actions but cannot supply scroll events.
+Mouse processing stays on the device. The regular build uses no networking, keystroke collection, screen capture or stored pointer paths. Both platforms save size, mode and explicit exclusions locally. macOS uses the foreground app name and bundle identifier. Windows uses window information and executable names. See [privacy details](SECURITY.md). If Windows Raw Input registration fails, polling still supports movement and buttons, but scroll reactions are unavailable.
 
-The two-MiB limit applies to the decoded frame cache only. The [validation notes in Traditional Chinese](docs/validation.md) document memory use and short CPU samples. Windows performance is unmeasured.
+The cat stops animating after about 23 seconds at rest in Playful mode. The 3 MiB limit applies only to decoded frames. The [Mac validation notes](docs/validation.md) distinguish memory footprint from RSS. Windows performance is unmeasured.
 
 ## License and credit
 
