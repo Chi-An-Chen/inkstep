@@ -176,6 +176,15 @@ impl Engine {
         let btn = i.buttons & 7;
         let prev = self.button;
         self.button = btn;
+        let scrolling = i.scroll != 0. || i.flags & MOMENTUM != 0;
+        if scrolling && (btn != 0 || prev != 0) {
+            // Scroll-wheel packets can arrive before button-up, including
+            // during a trackpad drag. Neither gesture should fire a trick.
+            self.wheel.impulse(t, i.scroll, false);
+            self.suppress(p);
+            self.drag = btn != 0;
+            return Some(Output::default());
+        }
         if btn != 0 {
             self.approach.cancel();
             self.circle.cancel();
@@ -250,7 +259,7 @@ impl Engine {
                 );
             }
         }
-        if i.scroll != 0. || i.flags & MOMENTUM != 0 {
+        if scrolling {
             self.wheel
                 .impulse(t, i.scroll, playful && i.flags & MOMENTUM == 0);
             self.suppress(p);

@@ -611,3 +611,28 @@ fn a_circle_can_start_with_a_gentle_approach_to_a_seated_cat() {
     assert!(seen(&tr, Clip::ChaseTail));
     assert!(!seen(&tr, Clip::Pet));
 }
+
+#[test]
+fn a_wheel_while_pressed_cancels_the_click_and_never_rolls() {
+    for flags in [0, PLAYFUL] {
+        for momentum in [0, inkstep_core::MOMENTUM] {
+            let p = desktop(flags);
+            let mut tr = Trace::start(p);
+            tr.wait_until(1200);
+            let press = Input { buttons: 1, ..p };
+            tr.event(1210, press);
+            let start = tr.frames.len();
+            tr.event(
+                1230,
+                Input {
+                    flags: flags | momentum,
+                    scroll: 1.,
+                    ..press
+                },
+            );
+            tr.event(1270, p);
+            tr.wait_until(2000);
+            assert!(tr.frames[start..].iter().all(|r| r.1.alpha == 0));
+        }
+    }
+}
