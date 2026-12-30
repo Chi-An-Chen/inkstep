@@ -1,4 +1,4 @@
-// The status item is the only interactive surface. The kitten never accepts
+// The status item provides quick access. The kitten never accepts
 // clicks. An original monochrome face follows the system menu bar tint.
 - (void)refreshIcon {
     BOOL paused = (_flags & Paused) != 0;
@@ -15,9 +15,6 @@
     _menu.autoenablesItems = NO;
     [self menuNeedsUpdate:_menu];
     _status.menu = _menu;
-}
-- (void)openMenu {
-    [_status.button performClick:nil];
 }
 - (NSMenuItem *)add:(NSString *)title tag:(NSInteger)tag checked:(BOOL)checked {
     NSMenuItem *item = [_menu addItemWithTitle:title action:@selector(choose:) keyEquivalent:@""];
@@ -36,9 +33,19 @@
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Inkstep   ·   黑貓游標"]];
     BOOL paused = (_flags & Paused) != 0;
     BOOL playful = (_flags & Playful) != 0;
-    [self add:paused ? @"繼續跟隨" : @"暫停跟隨" tag:1 checked:NO];
+    [self add:@"設定…" tag:10 checked:NO].keyEquivalent = @",";
+    [menu addItem:NSMenuItem.separatorItem];
+    NSString *resume =
+        _snooze
+            ? [NSString stringWithFormat:@"繼續跟隨   ·   剩 %ld 分鐘",
+                                         (long)MAX(1, ceil(_snooze.fireDate.timeIntervalSinceNow / 60.))]
+            : @"繼續跟隨";
+    [self add:paused ? resume : @"暫停跟隨" tag:1 checked:NO].representedObject = @(!paused);
+    if (!paused)
+        [self add:@"暫停 15 分鐘" tag:11 checked:NO];
     NSMenuItem *demo = [self add:_preview ? @"停止試演" : @"試演所有動作   ·   26 秒" tag:2 checked:NO];
-    demo.enabled = !paused && !_excluded && !_blockedBySpace;
+    demo.representedObject = @(!_preview);
+    demo.enabled = !_editing && !paused && !_excluded && !_blockedBySpace;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"互動"]];
     [self add:@"輕巧   ·   閱讀時淡出" tag:3 checked:!playful];
@@ -59,31 +66,37 @@
 }
 - (void)menuDidClose:(NSMenu *)menu {
     _menuOpen = NO;
-    if (!(_flags & Paused) && !_excluded && !_blockedBySpace)
+    if (!_editing && !(_flags & Paused) && !_excluded && !_blockedBySpace)
         [self schedule:45];
 }
 - (void)choose:(NSMenuItem *)item {
     uint32_t command = 0;
     switch (item.tag) {
+    case 10: {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showSettings];
+        });
+        return;
+    }
     case 1:
-        _flags ^= Paused;
+    case 11:
+        [self setPaused:item.tag == 11 || [item.representedObject boolValue] timed:item.tag == 11];
         command = Cancel;
-        [self listen:!(_flags & Paused)];
-        [self refreshIcon];
         break;
     case 2:
-        command = _preview ? Cancel : Preview;
+        command = [item.representedObject boolValue] ? Preview : Cancel;
         break;
     case 3:
     case 4:
         _flags = (_flags & ~Playful) | (item.tag == 4 ? Playful : 0);
-        [NSUserDefaults.standardUserDefaults setBool:(_flags & Playful) != 0 forKey:@"playful"];
+        [self savePreferences];
         break;
     case 5:
     case 6:
     case 7:
         _size = (uint32_t)(item.tag - 5);
-        [NSUserDefaults.standardUserDefaults setInteger:_size forKey:@"size"];
+        [self savePreferences];
+        [_scene rest];
         break;
     case 8:
         [NSApp terminate:nil];
@@ -94,8 +107,7 @@
             [_exclusions removeObject:key];
         else
             [_exclusions addObject:key];
-        [NSUserDefaults.standardUserDefaults setObject:_exclusions.allObjects forKey:@"excludedApps"];
-        [self frontAppChanged:nil];
+        [self saveExclusions];
         command = Cancel;
         break;
     }

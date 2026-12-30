@@ -3,6 +3,8 @@ mod atlas;
 use inkstep_core::{Engine, Input, Output};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod repertoire;
 #[cfg(target_os = "windows")]
 mod windows;
 

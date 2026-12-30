@@ -13,7 +13,10 @@ A useful bug report includes a short mouse gesture, the mode, the expected resul
 | Settle, rest rotation and sleep | [Idle behavior](core/src/rest.rs) |
 | Pointer clearance and monitor edges | [Geometry](core/src/geometry.rs) |
 | Decoded frames and cache limits | [Atlas](src/atlas.rs) |
-| AppKit overlay, settings and wake-up | [macOS host](src/host.m) |
+| Shared action names, hints, preview clips and gesture switches | [Repertoire](src/repertoire.rs) |
+| AppKit settings, preview and checks | [Preferences](src/preferences.inc), [interactive scene](src/scene.inc), [native probes](src/settings-probe.inc) |
+| Windows settings and live preview | [Controls](src/windows/settings.rs), [preview](src/windows/settings/preview.rs) |
+| AppKit overlay, scheduling and wake-up | [macOS host](src/host.m) |
 | Win32 window, Raw Input and tray menu | [Windows host](src/windows.rs) |
 | Windows preferences and exclusion names | [Settings](src/windows/preferences.rs) |
 | General-purpose offline rasterizer | [Renderer](studio/src/render.rs) |
@@ -29,6 +32,8 @@ cargo fmt --all -- --check
 cargo test --workspace --release --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
+
+With a full Git history on macOS, run `./scripts/compare-motion.sh` to compare the current core with 0.2.0 across six paths on a common time grid. See the [measurement notes](docs/validation.md).
 
 For a gesture change, test the original failure and the nearest ordinary gesture that should still work. For native changes, check dragging through the overlay, pausing, resuming and switching displays. Report what you ran on hardware separately from cross-compilation.
 

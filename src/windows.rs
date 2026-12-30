@@ -2,13 +2,15 @@
 //! another app's messages. The hidden tray owner is separate from the visible
 //! no-activate window so the latter can stay entirely click-through.
 mod preferences;
+mod settings;
 use crate::{Input, Output, Pet};
-use inkstep_core::{CANCEL, INHIBITED, PAUSED, PLAYFUL, PREVIEW};
+use inkstep_core::{CANCEL, FAST_120, FAST_90, INHIBITED, PAUSED, PLAYFUL, PREVIEW};
 use preferences::Preferences;
+use settings::Settings;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows_sys::core::w;
 use windows_sys::Win32::{
     Foundation::*,
@@ -35,7 +37,10 @@ const TRAY: u32 = WM_APP + 1;
 const MENU: u32 = WM_APP + 2;
 const REFRESH: u32 = WM_APP + 3;
 const RESTORE_TRAY: u32 = WM_APP + 4;
+const SETTINGS_EVENT: u32 = WM_APP + 5;
 const TIMER: usize = 1;
+const SNOOZE: usize = 2;
+const FIFTEEN_MINUTES: Duration = Duration::from_secs(15 * 60);
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 static SHELL_RESTART: AtomicU32 = AtomicU32::new(0);
 
@@ -416,6 +421,7 @@ impl Foreground {
         let class = String::from_utf16_lossy(&class[..n]);
         match class.as_str() {
             "Shell_TrayWnd"
+            | "Inkstep.Settings"
             | "Shell_SecondaryTrayWnd"
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland" => return,
@@ -507,7 +513,51 @@ unsafe fn inhibit(fg: HWND, monitor: RECT) -> bool {
         && !class[..n].iter().copied().eq("Progman".encode_utf16())
 }
 
-unsafe fn sample(edges: u32, fg: HWND, preview: bool) -> Option<Input> {
+fn cadence(hz: u32, limit60: bool) -> (u32, u32) {
+    match if limit60 { 60 } else { hz } {
+        119.. => (FAST_120, 8),
+        89.. => (FAST_90, 11),
+        _ => (0, 16),
+    }
+}
+
+#[test]
+fn active_motion_uses_display_buckets_and_a_conservative_fallback() {
+    assert_eq!(cadence(0, false), (0, 16));
+    assert_eq!(cadence(60, false), (0, 16));
+    assert_eq!(cadence(90, false), (FAST_90, 11));
+    assert_eq!(cadence(119, false), (FAST_120, 8));
+    assert_eq!(cadence(240, false), (FAST_120, 8));
+    assert_eq!(cadence(240, true), (0, 16));
+}
+
+// Cache the mode query per monitor. Raw mouse motion can deliver samples
+// sooner than a Windows timer. Never alter the system timer resolution.
+#[derive(Default)]
+struct Display {
+    screen: HMONITOR,
+    hz: u32,
+}
+
+impl Display {
+    unsafe fn observe(&mut self, screen: HMONITOR, name: *const u16) {
+        if self.screen == screen {
+            return;
+        }
+        self.screen = screen;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        self.hz = if EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) != 0 {
+            mode.dmDisplayFrequency
+        } else {
+            0
+        };
+    }
+}
+
+unsafe fn sample(edges: u32, fg: HWND, preview: bool, display: &mut Display) -> Option<Input> {
     let mut cursor = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -517,13 +567,13 @@ unsafe fn sample(edges: u32, fg: HWND, preview: bool) -> Option<Input> {
     }
     let point = cursor.ptScreenPos;
     let screen = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(screen, &mut monitor) == 0 {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(screen, &mut info.monitorInfo) == 0 {
         return None;
     }
+    display.observe(screen, info.szDevice.as_ptr());
+    let monitor = info.monitorInfo;
     let (mut dx, mut dy) = (96, 96);
     if GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0 || dx == 0 {
         dx = 96;
@@ -566,21 +616,26 @@ unsafe fn show_menu(app: &App, target: Option<&str>) -> i32 {
     let demo = if app.preview {
         w!("停止試演")
     } else {
-        w!("試演所有動作")
+        w!("試演所有動作   ·   26 秒")
     };
+    AppendMenuW(menu, MF_STRING, 10, w!("設定…"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    if let Some(until) = app.snooze_until {
+        let remaining = until.duration_since(SystemTime::now()).unwrap_or_default();
+        let minutes = remaining.as_secs().div_ceil(60).clamp(1, 15);
+        let resume: Vec<_> = format!("繼續跟隨   ·   剩 {minutes} 分鐘\0")
+            .encode_utf16()
+            .collect();
+        AppendMenuW(menu, MF_STRING, 1, resume.as_ptr());
+    } else if paused {
+        AppendMenuW(menu, MF_STRING, 1, w!("繼續跟隨"));
+    } else {
+        AppendMenuW(menu, MF_STRING, 1, w!("暫停跟隨"));
+        AppendMenuW(menu, MF_STRING, 11, w!("暫停 15 分鐘"));
+    }
     AppendMenuW(
         menu,
-        MF_STRING,
-        1,
-        if paused {
-            w!("繼續跟隨")
-        } else {
-            w!("暫停跟隨")
-        },
-    );
-    AppendMenuW(
-        menu,
-        if paused || excluded {
+        if paused || excluded || app.settings.is_some() {
             MF_GRAYED
         } else {
             MF_STRING
@@ -589,8 +644,8 @@ unsafe fn show_menu(app: &App, target: Option<&str>) -> i32 {
         demo,
     );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, checked(!play), 3, w!("輕巧"));
-    AppendMenuW(menu, checked(play), 4, w!("活潑"));
+    AppendMenuW(menu, checked(!play), 3, w!("輕巧   ·   靜止淡出"));
+    AppendMenuW(menu, checked(play), 4, w!("活潑   ·   討摸、踩奶、打盹"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, checked(size == 0), 5, w!("小"));
     AppendMenuW(menu, checked(size == 1), 6, w!("標準"));
@@ -633,9 +688,12 @@ struct App {
     last: Instant,
     due: Option<Instant>,
     prefs: Preferences,
+    settings: Option<Settings>,
+    display: Display,
     foreground: Foreground,
     save_failed: bool,
     paused: bool,
+    snooze_until: Option<SystemTime>,
     preview: bool,
     raw: bool,
 }
@@ -675,6 +733,52 @@ fn inhibited_input(edges: u32) -> Input {
         buttons: u32::from(edges & down != 0),
         ..Default::default()
     }
+}
+
+// A snooze expiring or settings losing focus only lifts one guard. Never
+// sample the desktop before applying the foreground application's exclusion.
+fn desktop_input(
+    suspended: bool,
+    excluded: bool,
+    edges: u32,
+    read: impl FnOnce() -> Option<Input>,
+) -> Input {
+    if suspended {
+        return Input {
+            flags: PAUSED,
+            ..inhibited_input(0)
+        };
+    }
+    if excluded {
+        return inhibited_input(edges);
+    }
+    read().unwrap_or_else(|| inhibited_input(edges))
+}
+
+#[test]
+fn closing_preferences_or_finishing_a_snooze_still_obeys_exclusions() {
+    let mut engine = inkstep_core::Engine::default();
+    let active = || {
+        Some(Input {
+            x: 450.,
+            y: 450.,
+            flags: PLAYFUL,
+            ..inhibited_input(0)
+        })
+    };
+    let mut now = 0.;
+    let mut tick = |mut i: Input| {
+        now += 0.02;
+        i.now = now;
+        engine.update(i)
+    };
+    assert!(tick(desktop_input(false, false, 0, active)).alpha > 0);
+    for (suspended, excluded) in [(true, false), (true, true), (false, true)] {
+        let frame = desktop_input(suspended, excluded, 0, || panic!("unexpected pointer read"));
+        let out = tick(frame);
+        assert_eq!((out.alpha, out.next_ms), (0, 0));
+    }
+    assert!(tick(desktop_input(false, false, 0, active)).alpha > 0);
 }
 
 #[test]
@@ -736,9 +840,12 @@ impl App {
             last: start,
             due: None,
             prefs: Preferences::load(),
+            settings: None,
+            display: Display::default(),
             foreground: Foreground::default(),
             save_failed: false,
             paused: false,
+            snooze_until: None,
             preview: false,
             raw: false,
         };
@@ -768,8 +875,71 @@ impl App {
         }
     }
 
+    fn suspended(&self) -> bool {
+        self.paused || self.settings.as_ref().is_some_and(|s| s.active)
+    }
+
+    unsafe fn sync_following(&mut self) {
+        if self.suspended() {
+            if self.raw {
+                listen(self.host, false);
+                self.raw = false;
+            }
+            self.schedule(0);
+            self.overlay.hide();
+            self.preview = false;
+        } else if !self.raw {
+            self.raw = listen(self.host, true);
+        }
+    }
+
+    unsafe fn pause(&mut self, paused: bool, snooze: bool) {
+        KillTimer(self.host, SNOOZE);
+        self.snooze_until = None;
+        self.paused = paused;
+        if !paused {
+            // Even a reused foreground HWND must be checked after a break.
+            self.foreground.observed = null_mut();
+        }
+        if snooze {
+            if SetTimer(self.host, SNOOZE, FIFTEEN_MINUTES.as_millis() as u32, None) == 0 {
+                // Never silently replace a timed break with an indefinite pause.
+                self.paused = false;
+                MessageBoxW(
+                    self.host,
+                    w!("無法設定小睡計時器。"),
+                    w!("Inkstep"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            } else {
+                self.snooze_until = Some(SystemTime::now() + FIFTEEN_MINUTES);
+            }
+        }
+        tray(self.host, self.icon, NIM_MODIFY, self.paused);
+    }
+
+    // A stale timer can survive KillTimer in the message queue. Also check
+    // wall time after a wake so a break doesn't start over after sleep.
+    unsafe fn check_snooze(&mut self) {
+        if let Some(until) = self.snooze_until {
+            if let Ok(remaining) = until.duration_since(SystemTime::now()) {
+                let ms = remaining.as_millis().clamp(1, FIFTEEN_MINUTES.as_millis());
+                if SetTimer(self.host, SNOOZE, ms as u32, None) != 0 {
+                    return;
+                }
+            }
+            self.pause(false, false);
+            self.sync_following();
+        }
+    }
+
     unsafe fn tick(&mut self, command: u32, edges: u32, scroll: f64) {
-        let fg = GetForegroundWindow();
+        let suspended = self.suspended();
+        let fg = if suspended {
+            null_mut()
+        } else {
+            GetForegroundWindow()
+        };
         self.foreground
             .observe(fg, self.host, !self.prefs.excluded.is_empty());
         let excluded = self
@@ -779,54 +949,55 @@ impl App {
             .is_some_and(|name| self.prefs.excluded.contains(name));
         // Do not sample the pointer, buttons, display or DPI while an
         // exclusion is active. The next input checks the foreground again.
-        let mut frame = if self.paused || excluded {
-            None
-        } else {
-            sample(edges, fg, self.preview || command == PREVIEW)
-        }
-        .unwrap_or_else(|| inhibited_input(edges));
+        let mut frame = desktop_input(suspended, excluded, edges, || {
+            sample(
+                edges,
+                fg,
+                self.preview || command == PREVIEW,
+                &mut self.display,
+            )
+        });
         self.last = Instant::now();
         frame.now = self.last.duration_since(self.start).as_secs_f64();
         frame.size = self.prefs.size;
-        if self.paused {
-            frame.flags |= PAUSED;
-        }
+        frame.flags |= self.prefs.tuning | cadence(self.display.hz, self.prefs.limit60).0;
         if self.prefs.playful {
             frame.flags |= PLAYFUL;
         }
         frame.scroll = scroll;
         frame.command = command;
-        let out = self.pet.update(frame);
+        let mut out = self.pet.update(frame);
+        if out.alpha != 0
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.obscures(&frame, &out))
+        {
+            out.alpha = 0;
+        }
         self.preview = out.preview;
         self.overlay.paint(&mut self.pet, &out);
         // Raw input wakes a hidden cat immediately, no background animation.
         // While visible, occasionally check for a foreground full-screen switch
         // or cursor hidden by another app. Fall back to mouse-only polling if
         // raw input registration failed.
-        self.schedule(next_delay(self.raw, self.paused, frame.buttons, out));
+        self.schedule(next_delay(self.raw, suspended, frame.buttons, out));
     }
 
     unsafe fn menu(&mut self) -> bool {
         self.overlay.hide();
         self.schedule(0);
+        self.check_snooze();
+        let was_paused = self.paused;
         let mut command = 0;
         let target = self.foreground.menu_target(self.host);
         let selection = show_menu(self, target.as_deref());
         tray(self.host, self.icon, NIM_SETFOCUS, false);
+        // TrackPopupMenu has its own message loop and may have consumed the
+        // timer. Honor what the user saw even if a break ended mid-menu.
+        self.check_snooze();
         match selection {
-            1 => {
-                self.paused = !self.paused;
-                if self.paused {
-                    if self.raw {
-                        listen(self.host, false);
-                    }
-                    self.raw = false;
-                    command = CANCEL;
-                } else {
-                    self.raw = listen(self.host, true);
-                }
-                tray(self.host, self.icon, NIM_MODIFY, self.paused);
-            }
+            1 => self.pause(!was_paused, false),
             2 => command = if self.preview { CANCEL } else { PREVIEW },
             3 | 4 => self.save_failed |= !self.prefs.set_playful(selection == 4),
             n @ 5..=7 => self.save_failed |= !self.prefs.set_size((n - 5) as u32),
@@ -837,8 +1008,28 @@ impl App {
                     command = CANCEL;
                 }
             }
+            10 => {
+                if self.settings.is_none() {
+                    self.settings = Settings::open(self.host, self.icon, &self.prefs);
+                }
+                if let Some(panel) = &mut self.settings {
+                    panel.show();
+                } else {
+                    MessageBoxW(
+                        self.host,
+                        w!("無法開啟設定。"),
+                        w!("Inkstep"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
+            11 => self.pause(true, true),
             _ => {}
         }
+        if let Some(panel) = &mut self.settings {
+            panel.sync(&self.prefs, self.save_failed);
+        }
+        self.sync_following();
         self.tick(command, 0, 0.);
         true
     }
@@ -852,20 +1043,37 @@ impl App {
                     WM_INPUT if self.raw => {
                         let (edge, scroll) = mouse_event(msg.lParam);
                         // Keep button and wheel events immediate. Coalesce high
-                        // polling-rate motion to at most one sample per ~16 ms.
-                        let age = self.last.elapsed().as_millis().min(16) as u32;
-                        if edge != 0 || age >= 16 {
+                        // polling-rate motion to a display-sized interval.
+                        let interval = cadence(self.display.hz, self.prefs.limit60).1;
+                        let age = self.last.elapsed().as_millis().min(interval.into()) as u32;
+                        if edge != 0 || age >= interval {
+                            // A direct sample replaces the previous fallback
+                            // deadline. Avoid a second sample 1–2 ms later.
+                            self.schedule(0);
                             self.tick(0, edge, scroll);
                         } else {
-                            self.schedule(16 - age);
+                            self.schedule(interval - age);
                         }
                     }
                     WM_TIMER if msg.wParam == TIMER => {
                         KillTimer(self.host, TIMER);
                         self.due = None;
-                        if !self.paused {
-                            self.tick(0, 0, 0.);
+                        self.tick(0, 0, 0.);
+                        continue;
+                    }
+                    WM_TIMER if msg.wParam == SNOOZE => {
+                        self.check_snooze();
+                        self.tick(0, 0, 0.);
+                        continue;
+                    }
+                    SETTINGS_EVENT => {
+                        if let Some(panel) = &mut self.settings {
+                            if panel.event(&msg, &mut self.prefs, &mut self.save_failed) {
+                                self.settings = None;
+                            }
                         }
+                        self.sync_following();
+                        self.tick(0, 0, 0.);
                         continue;
                     }
                     MENU => {
@@ -881,16 +1089,19 @@ impl App {
                         continue;
                     }
                     REFRESH => {
-                        if !self.paused {
-                            if !self.raw {
-                                self.raw = listen(self.host, true);
-                            }
-                            self.tick(0, 0, 0.);
-                        }
+                        self.display = Display::default();
+                        self.check_snooze();
+                        self.sync_following();
+                        self.tick(0, 0, 0.);
                         continue;
                     }
                     _ => {}
                 }
+            } else if let Some(panel) = &mut self.settings {
+                if panel.consume(&msg, &self.prefs) {
+                    continue;
+                }
+                TranslateMessage(&msg);
             }
             // DefWindowProc needs foreground WM_INPUT to clean up the packet.
             DispatchMessageW(&msg);
@@ -900,6 +1111,8 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         unsafe {
+            self.settings = None;
+            KillTimer(self.host, SNOOZE);
             self.schedule(0);
             if self.raw {
                 listen(self.host, false);

@@ -19,6 +19,15 @@ pub(super) fn pose(clip: Clip, phase: f64, flip: bool, ms: u32) -> (u32, u32) {
     (clip.sprite(0, frame(clip, phase), flip), ms)
 }
 
+// Wake at the next seated sprite boundary. An input event may arrive
+// between frames, so measure from the start of the clip on each call.
+fn seated(idle: f64, flip: bool) -> (u32, u32) {
+    let phase = (idle - 0.57).max(0.) / 3.63;
+    let frames = f64::from(Sit.frames());
+    let next = 0.57 + ((phase * frames).floor() + 1.) * 3.63 / frames;
+    pose(Sit, phase, flip, super::delay(next - idle))
+}
+
 impl Rest {
     pub fn reset(&mut self) {
         self.ran = false;
@@ -63,7 +72,7 @@ impl Rest {
     pub fn sitting(&mut self, now: f64, idle: f64, playful: bool) -> (u32, u32) {
         let flip = self.flip;
         if !playful {
-            return pose(Sit, (idle - 0.57).max(0.) / 3.63, flip, 85);
+            return seated(idle, flip);
         }
         if idle >= 23. {
             return pose(Sleep, 0., flip, 0);
@@ -104,7 +113,7 @@ impl Rest {
             Some(Loaf) if t < 0.95 => pose(Loaf, t / 0.95, flip, 45),
             Some(Loaf) if t < 4.9 => pose(Loaf, 0.999, flip, ((4.9 - t) * 1000.).ceil() as u32),
             Some(Loaf) if t < 5.85 => pose(Loaf, (5.85 - t) / 0.95, flip, 45),
-            _ if idle < 4.2 => pose(Sit, (idle - 0.57).max(0.) / 3.63, flip, 92),
+            _ if idle < 4.2 => seated(idle, flip),
             // Keep the quiet part of a rest still. Mouse edges will wake us.
             _ => pose(Sit, 0., flip, super::delay(10.2 - idle)),
         }

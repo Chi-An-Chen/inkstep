@@ -19,6 +19,10 @@ fn main() {
         "src/host.h",
         "src/probe.inc",
         "src/menu.inc",
+        "src/scene.inc",
+        "src/preferences.inc",
+        "src/settings-probe.inc",
+        "assets/window.inc",
         "assets/menu-icon.inc",
     ] {
         println!("cargo:rerun-if-changed={src}");
@@ -48,7 +52,13 @@ fn main() {
         .expect("install the Xcode command line tools");
     assert!(status.success(), "compiling the AppKit adapter failed");
     println!("cargo:rustc-link-arg-bin=inkstep={}", module.display());
-    for name in ["Foundation", "AppKit", "QuartzCore", "CoreGraphics"] {
+    for name in [
+        "Foundation",
+        "AppKit",
+        "QuartzCore",
+        "CoreGraphics",
+        "UniformTypeIdentifiers",
+    ] {
         println!("cargo:rustc-link-lib=framework={name}");
     }
     println!("cargo:rustc-link-lib=objc");
@@ -57,6 +67,7 @@ fn main() {
 fn build_icon() {
     println!("cargo:rerun-if-changed=assets/Inkstep.ico");
     println!("cargo:rerun-if-changed=assets/inkstep.rc");
+    println!("cargo:rerun-if-changed=assets/inkstep.manifest");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";
     let file = out.join(if msvc { "icon.res" } else { "icon.o" });
@@ -74,6 +85,9 @@ fn build_icon() {
     };
     match result {
         Ok(status) if status.success() => {
+            if msvc {
+                println!("cargo:rustc-link-arg-bin=inkstep=/MANIFEST:NO");
+            }
             println!("cargo:rustc-link-arg-bin=inkstep={}", file.display());
         }
         _ => {

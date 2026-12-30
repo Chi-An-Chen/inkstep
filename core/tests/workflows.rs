@@ -2,7 +2,8 @@
 //! the engine. Extra polling would mask a missing wake-up after the last event.
 use inkstep_core::{
     art::{Clip, MIRROR},
-    Engine, Input, Output, DRAGGING, INHIBITED, PLAYFUL,
+    Engine, Input, Output, DRAGGING, FADE_LONG, FADE_SHORT, FAST_120, FAST_90, INHIBITED,
+    NO_CIRCLE, NO_EDGE, NO_PET, NO_ROLL, NO_SHAKE, NO_TAP, PLAYFUL,
 };
 
 fn desktop(flags: u32) -> Input {
@@ -157,7 +158,7 @@ fn continuous_scrolling_never_starts_a_roll_even_on_the_first_impulse() {
 
 #[test]
 fn short_scroll_waits_for_the_end_and_wakes_without_more_mouse_input() {
-    for mode in [0, PLAYFUL] {
+    for mode in [0, PLAYFUL, PLAYFUL | NO_ROLL] {
         let p = desktop(mode);
         let mut trace = Trace::start(p);
         let wheel = Input { scroll: -1., ..p };
@@ -319,6 +320,12 @@ fn touch_is_deliberate_and_drag_takes_priority() {
     for (mode, dx, trigger) in [
         (PLAYFUL, 14., true),
         (PLAYFUL, -14., false),
+        (PLAYFUL | NO_PET, 14., false),
+        (
+            PLAYFUL | NO_TAP | NO_ROLL | NO_CIRCLE | NO_EDGE | NO_SHAKE,
+            14.,
+            true,
+        ),
         (0, 14., false),
     ] {
         let p = desktop(mode);
@@ -381,6 +388,7 @@ fn edge_peek_only_appears_beside_a_safe_edge_and_cancels() {
     for (mode, x, y, expected) in [
         (PLAYFUL, 3., 500., true),
         (PLAYFUL, 1438., 500., true),
+        (PLAYFUL | NO_EDGE, 1438., 500., false),
         (PLAYFUL, 4., 45., false),
         (PLAYFUL, 391., 500., false),
         (0, 3., 500., false),
@@ -404,7 +412,7 @@ fn edge_peek_only_appears_beside_a_safe_edge_and_cancels() {
 
 #[test]
 fn rounded_gestures_need_a_full_turn_and_a_cooldown() {
-    for mode in [PLAYFUL, 0] {
+    for mode in [PLAYFUL, PLAYFUL | NO_CIRCLE, 0] {
         for direction in [-1., 1.] {
             let p = desktop(mode);
             let mut tr = Trace::start(p);
@@ -633,6 +641,92 @@ fn a_wheel_while_pressed_cancels_the_click_and_never_rolls() {
             tr.event(1270, p);
             tr.wait_until(2000);
             assert!(tr.frames[start..].iter().all(|r| r.1.alpha == 0));
+        }
+    }
+}
+
+#[test]
+fn muted_taps_neither_wake_a_sleeper_nor_bypass_drag_and_menu_guards() {
+    for flags in [NO_TAP, NO_TAP | PLAYFUL] {
+        for buttons in [1, 2, 3, 4] {
+            let p = desktop(flags);
+            let mut tr = Trace::start(p);
+            let press = Input { buttons, ..p };
+            tr.event(1000, press);
+            let released = tr.event(1050, p);
+            if flags & PLAYFUL == 0 && buttons & 2 != 0 {
+                assert_eq!(released.alpha, 0);
+            } else {
+                assert!(showing(released, Clip::Sit));
+            }
+            tr.event(1200, press);
+            assert_eq!(
+                tr.event(
+                    1220,
+                    Input {
+                        x: p.x + 20.,
+                        ..press
+                    }
+                )
+                .alpha,
+                0
+            );
+            assert_eq!(tr.event(1250, p).alpha, 0);
+        }
+    }
+    let p = desktop(PLAYFUL | NO_TAP);
+    let mut tr = Trace::start(p);
+    tr.event(25000, Input { buttons: 1, ..p });
+    assert!(showing(tr.event(25055, p), Clip::Sleep));
+    assert_eq!(tr.due, None);
+}
+
+#[test]
+fn changing_a_preference_cancels_pending_and_active_reactions() {
+    let p = desktop(PLAYFUL);
+    let mut tr = Trace::start(p);
+    tr.event(1000, Input { scroll: 1., ..p });
+    let muted = Input {
+        flags: PLAYFUL | NO_ROLL,
+        ..p
+    };
+    assert_eq!(tr.event(1100, muted).next_ms, 0);
+    tr.event(1150, p);
+    assert_eq!(tr.wait_until(1600).alpha, 0);
+    assert!(!seen(&tr, Clip::Roll));
+
+    let mut tr = Trace::start(p);
+    tr.event(1000, Input { buttons: 4, ..p });
+    assert!(showing(tr.event(1050, p), Clip::Pounce));
+    let muted = Input {
+        flags: PLAYFUL | NO_TAP,
+        ..p
+    };
+    assert!(!showing(tr.event(1100, muted), Clip::Pounce));
+    assert!(!showing(tr.event(1150, p), Clip::Pounce));
+}
+
+#[test]
+fn only_motion_uses_the_fast_deadline_and_every_quiet_fade_finishes_on_time() {
+    for (fade, stop) in [(0, 3150), (FADE_SHORT, 1500), (FADE_LONG, 6000)] {
+        let mut idle_updates = None;
+        for rate in [0, FAST_90, FAST_120] {
+            let p = desktop(fade | rate);
+            let mut tr = Trace::start(p);
+            assert_eq!(tr.wait_until(stop - 450).alpha, 255);
+            assert!((100..=150).contains(&tr.wait_until(stop - 225).alpha));
+            assert!(tr.wait_until(stop - 10).alpha < 25);
+            let parked = tr.wait_until(stop + 1);
+            assert_eq!((parked.alpha, parked.next_ms, tr.due), (0, 0, None));
+            assert_eq!(
+                *idle_updates.get_or_insert(tr.frames.len()),
+                tr.frames.len()
+            );
+            assert_eq!(tr.event(stop + 400, Input { x: p.x + 12., ..p }).alpha, 0);
+
+            let mut tr = Trace::start(desktop(fade | rate | PLAYFUL));
+            assert!(showing(tr.wait_until(25000), Clip::Sleep));
+            assert_eq!(tr.due, None);
         }
     }
 }

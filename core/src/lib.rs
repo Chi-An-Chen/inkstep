@@ -19,8 +19,60 @@ pub const INHIBITED: u32 = 4;
 pub const DRAGGING: u32 = 8;
 /// Native momentum packets are part of scrolling, never a new trick.
 pub const MOMENTUM: u32 = 16;
+// Zero in each preference field selects the original behavior. All hints
+// travel alongside transient host flags without changing the native ABI.
+pub const RESPONSE_SOFT: u32 = 1 << 5;
+pub const RESPONSE_SNAPPY: u32 = 1 << 6;
+pub const FADE_SHORT: u32 = 1 << 7;
+pub const FADE_LONG: u32 = 1 << 8;
+pub const NO_TAP: u32 = 1 << 9;
+pub const NO_ROLL: u32 = 1 << 10;
+pub const NO_SHAKE: u32 = 1 << 11;
+pub const NO_CIRCLE: u32 = 1 << 12;
+pub const NO_EDGE: u32 = 1 << 13;
+pub const NO_PET: u32 = 1 << 14;
+/// Active motion only. Native hosts can cap these hints to display capabilities.
+pub const FAST_90: u32 = 1 << 15;
+pub const FAST_120: u32 = 1 << 16;
 pub const PREVIEW: u32 = 1;
 pub const CANCEL: u32 = 2;
+
+fn active_ms(flags: u32) -> u32 {
+    match flags & (FAST_90 | FAST_120) {
+        FAST_120 => 8,
+        FAST_90 => 11,
+        _ => 16,
+    }
+}
+
+fn quiet_seconds(flags: u32) -> f64 {
+    match flags & (FADE_SHORT | FADE_LONG) {
+        FADE_SHORT => 1.5,
+        FADE_LONG => 6.,
+        _ => 3.15,
+    }
+}
+
+/// Spring rate in inverse seconds for ordinary pointer tracking. Safety
+/// clearance and final docking have separate, fixed rates.
+pub fn response_rate(flags: u32) -> f64 {
+    let natural = if flags & PLAYFUL != 0 { 10. } else { 15.5 };
+    match flags & (RESPONSE_SOFT | RESPONSE_SNAPPY) {
+        RESPONSE_SOFT => natural * 0.75,
+        RESPONSE_SNAPPY => natural * 1.4,
+        _ => natural,
+    }
+}
+
+/// Normalized step response for a settings preview starting from rest.
+pub fn response_progress(flags: u32, elapsed_seconds: f64) -> f64 {
+    let k = response_rate(flags) * elapsed_seconds.max(0.);
+    if k.is_finite() {
+        (1. - (1. + k) * (-k).exp()).clamp(0., 1.)
+    } else {
+        1.
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
@@ -63,6 +115,22 @@ struct Reaction {
     flip: bool,
     anchor: Pt,
 }
+
+impl Reaction {
+    fn muted(self, flags: u32) -> bool {
+        let mask = match self.clip {
+            Paw | OtherPaw | Pounce => NO_TAP,
+            Roll => NO_ROLL,
+            Dizzy => NO_SHAKE,
+            ChaseTail => NO_CIRCLE,
+            EdgePeek => NO_EDGE,
+            Pet => NO_PET,
+            _ => 0,
+        };
+        flags & mask != 0
+    }
+}
+
 /// All mutable tracking state is scoped to one pointer companion.
 #[derive(Default)]
 pub struct Engine {
@@ -74,9 +142,11 @@ pub struct Engine {
     heading: f64,
     travel: f64,
     velocity: Pt,
+    bias: Pt,
     running: bool,
     awake_at: f64,
     moved_at: f64,
+    sample_moved_at: f64,
     still_at: Option<f64>,
     rest_target: Option<Pt>,
     preferred: f64,
@@ -130,13 +200,16 @@ impl Engine {
             .unwrap_or_else(|| v.clamp(guess));
         self.awake_at = t;
         self.moved_at = t;
+        self.sample_moved_at = t;
         self.still_at = Some(t);
         self.rest_target = Some(self.center);
         self.heading = 0.;
         self.velocity = Pt::default();
+        self.bias = Pt::default();
         self.running = false;
         self.parked = false;
         self.rest.reset();
+        self.shake.cancel();
         self.approach.cancel();
         self.circle.cancel();
     }
@@ -145,6 +218,7 @@ impl Engine {
         self.reaction = None;
         self.preview_at = None;
         self.velocity = Pt::default();
+        self.bias = Pt::default();
         self.shake.cancel();
         self.approach.cancel();
         self.circle.cancel();
@@ -164,8 +238,10 @@ impl Engine {
             self.rest.after_trick(clip, flip);
         }
         self.velocity = Pt::default();
+        self.bias = Pt::default();
         self.still_at = Some(start);
         self.rest_target = Some(self.center);
+        self.shake.cancel();
         self.approach.cancel();
         self.circle.cancel();
     }
@@ -186,6 +262,7 @@ impl Engine {
             return Some(Output::default());
         }
         if btn != 0 {
+            self.shake.cancel();
             self.approach.cancel();
             self.circle.cancel();
             self.wheel.cancel();
@@ -228,6 +305,10 @@ impl Engine {
                 // A quiet click is not an invitation to reappear.
                 return Some(Output::default());
             }
+            if i.flags & NO_TAP != 0 {
+                // The hold and drag guards still run for a muted click.
+                return None;
+            }
             if self.parked || !v.safe(self.center, p) || (p - self.center).len() > v.side + 125. {
                 self.place(v, p, t);
             }
@@ -267,7 +348,7 @@ impl Engine {
         if let Some(a) = self.suppressed {
             let distance = (a - p).len();
             let wake = if self.parked { 24. } else { 14. };
-            if distance >= wake || !playful {
+            if distance >= wake || !playful || i.flags & NO_ROLL != 0 {
                 self.wheel.cancel();
             }
             if distance < wake && !self.wheel.pending() {
@@ -330,7 +411,7 @@ impl Engine {
                 && i.scroll == 0.
                 && i.flags & MOMENTUM == 0
             {
-                let (pos, sprite, next) = demo::sample(t - s, v);
+                let (pos, sprite, next) = demo::sample(t - s, v, active_ms(i.flags));
                 self.center = v.clamp(pos + Pt(0., self.preview_offset));
                 let mut out = self.paint(v, p, sprite, 1., next);
                 out.preview = true;
@@ -364,6 +445,17 @@ impl Engine {
                 self.place(v, p, t);
             }
         }
+        // A live preference change drops any partial gesture. Leave its
+        // cooldown intact so re-enabling it cannot replay a previous action.
+        if i.flags & NO_CIRCLE != 0 {
+            self.circle.cancel();
+        }
+        if i.flags & NO_SHAKE != 0 {
+            self.shake.cancel();
+        }
+        if self.reaction.is_some_and(|a| a.muted(i.flags)) {
+            self.reaction = None;
+        }
         let dt = (t - self.last).clamp(0., 0.05);
         let delta = p - self.previous;
         self.previous = p;
@@ -389,11 +481,15 @@ impl Engine {
         } else {
             None
         };
-        // The start of a loop may look like slow petting. Keep tracking
-        // the arc even while the individual approach samples hold a pose.
-        let loop_complete = playful && self.circle.feed(p, delta, t);
+        // The start of a loop or repeated swipes may look like petting.
+        // Keep tracking even while the initial approach holds a pose.
+        let loop_complete = playful && i.flags & NO_CIRCLE == 0 && self.circle.feed(p, delta, t);
+        let shake_complete =
+            playful && !loop_complete && i.flags & NO_SHAKE == 0 && self.shake.feed(delta, t);
         let approaching = playful
+            && i.flags & NO_PET == 0
             && !loop_complete
+            && !shake_complete
             && self.rest.seated
             && (0.72..4.2).contains(&elapsed)
             && contact.is_some()
@@ -420,7 +516,7 @@ impl Engine {
                 self.place(v, p, t);
             }
             self.act(ChaseTail, t, 1.64, self.center.0 > p.0, p);
-        } else if playful && self.shake.feed(delta, t) {
+        } else if shake_complete {
             if !safe {
                 self.place(v, p, t);
             }
@@ -455,6 +551,7 @@ impl Engine {
         // A genuine edge dwell, away from both hot corners. Never use a
         // desktop coordinate off the active work area, even for a half face.
         if playful
+            && i.flags & NO_EDGE == 0
             && (0.65..1.0).contains(&idle)
             && t >= self.edge_cooldown
             && self.rest.available()
@@ -503,43 +600,58 @@ impl Engine {
             }
             self.reaction = None;
         }
-        if !playful && idle >= 3.15 {
+        let quiet_after = quiet_seconds(i.flags);
+        if !playful && idle >= quiet_after {
             self.parked = true;
             return Output::default();
         }
         let fade = if playful {
             1.
         } else {
-            ((3.15 - idle) / 0.45).min(1.)
+            ((quiet_after - idle) / 0.45).min(1.)
         };
-        self.follow(v, p, delta, dt, idle, fade * fade_in)
+        let mut out = self.follow(v, p, delta, dt, i.flags, fade * fade_in);
+        if !playful {
+            // Do not let a long sitting frame delay either end of the fade.
+            let until_fade = quiet_after - 0.45 - idle;
+            let next = if until_fade > 0. {
+                delay(until_fade)
+            } else {
+                delay(quiet_after - idle).min(24)
+            };
+            out.next_ms = out.next_ms.min(next);
+        }
+        out
     }
 
-    fn follow(&mut self, v: View, p: Pt, delta: Pt, dt: f64, idle: f64, opacity: f64) -> Output {
-        let playful = self.playful;
-        let t = self.last;
-        let center_before = self.center;
-        let rest =
-            idle > 0.26 || self.still_at == Some(self.awake_at) && self.rest_target.is_some();
+    fn advance(
+        &mut self,
+        v: View,
+        p: Pt,
+        delta: Pt,
+        dt: f64,
+        flags: u32,
+        rest: bool,
+    ) -> Option<f64> {
         let target = if rest {
             if self.rest_target.is_none() {
                 self.preferred = if self.center.0 >= p.0 { 1. } else { -1. };
                 self.rest_target = v.dock(p, self.center, true, self.preferred);
             }
+            self.bias = Pt::default();
             self.rest_target
         } else {
+            // Steer with 50 ms of estimated pointer travel. Filtering by elapsed
+            // time keeps a burst of tiny samples equivalent to a coalesced move.
+            // The cap also bounds the influence of a warp or display change.
+            let sample = dt.max(0.000_001);
+            let decay = (-sample / 0.026).exp();
+            self.bias = (self.bias * decay + delta * ((1. - decay) * 0.05 / sample)).limit(36.);
             // Follow from behind. When the pointer reverses, make space
             // perpendicular to its motion instead of snapping across the text.
-            let bias = if delta.len() > 0.5 {
-                delta.limit(12.) * 3.
-            } else {
-                Pt::default()
-            };
-            v.dock(p, self.center - bias, false, self.preferred)
+            v.dock(p, self.center - self.bias, false, self.preferred)
         };
-        let Some(target) = target else {
-            return Output::default();
-        };
+        let target = target?;
         let gap = target - self.center;
         // When the pointer cuts through our path, clear the protected
         // region promptly. The final visibility guard still applies on every tick.
@@ -547,18 +659,23 @@ impl Engine {
             29.
         } else if rest {
             14.
-        } else if playful {
-            10.
         } else {
-            15.5
+            response_rate(flags)
         };
         // Exact critically damped spring integration; stable even if an
         // input burst or window management stalls the event loop.
         let k = dt * speed;
         let gain = (-k).exp();
         let impulse = self.velocity - gap * speed;
-        self.center = v.clamp(target + (impulse * dt - gap) * gain);
+        let proposed = target + (impulse * dt - gap) * gain;
+        self.center = v.clamp(proposed);
         self.velocity = (self.velocity - impulse * k) * gain;
+        if proposed.0 != self.center.0 {
+            self.velocity.0 = 0.;
+        }
+        if proposed.1 != self.center.1 {
+            self.velocity.1 = 0.;
+        }
         if gap.len() < 0.55 && self.velocity.len() < 14. {
             self.center = target;
             self.velocity = Pt::default();
@@ -590,6 +707,40 @@ impl Engine {
                 }
             }
         }
+        Some(gap.len())
+    }
+
+    fn follow(&mut self, v: View, p: Pt, delta: Pt, dt: f64, flags: u32, opacity: f64) -> Output {
+        let playful = self.playful;
+        let t = self.last;
+        let idle = t - self.moved_at;
+        let center_before = self.center;
+        if delta != Pt::default() {
+            self.sample_moved_at = t;
+        }
+        // Brake into one resting pose after a clean stop. Keep a longer
+        // grace window when the sensor continues to report small changes.
+        let rest_at = (self.moved_at + 0.26).min(self.sample_moved_at + 0.08);
+        // Resolve ordinary coalesced input along the path in short spring
+        // steps. This bounds the size of each near-miss correction, without
+        // requesting additional redraws. Never interpolate pointer warps.
+        let steps = if self.rest_target.is_some() || delta.len() > 36. {
+            1
+        } else {
+            (dt * 240.).round().max(1.) as u32
+        };
+        let step = dt / f64::from(steps);
+        let motion = delta / f64::from(steps);
+        let mut gap = 0.;
+        for k in (0..steps).rev() {
+            let left = f64::from(k);
+            let point = p - motion * left;
+            let rest = self.rest_target.is_some() || t - step * left >= rest_at;
+            let Some(remaining) = self.advance(v, point, motion, step, flags, rest) else {
+                return Output::default();
+            };
+            gap = remaining;
+        }
         let distance = (self.center - center_before).len();
         let vel = self.velocity.len();
         self.running = vel > if self.running { 360. } else { 520. };
@@ -604,7 +755,7 @@ impl Engine {
         let heading = self.heading.round() as i32;
         let flip = self.center.0 > p.0;
         let (sprite, mut interval) =
-            if gap.len() > 0.7 || vel > 14. || idle < 0.1 && self.still_at.is_none() {
+            if gap > 0.7 || vel > 14. || idle < 0.1 && self.still_at.is_none() {
                 self.still_at = None;
                 let clip = if self.running { Run } else { Walk };
                 // Advance by distance but bound cadence. A high-speed flick
@@ -612,7 +763,10 @@ impl Engine {
                 let stride = if self.running { 208. } else { 95. };
                 let cadence = if self.running { 2.50 } else { 1.70 };
                 self.travel += (distance / stride).min(dt * cadence);
-                (clip.sprite(heading, frame(clip, self.travel), false), 16)
+                (
+                    clip.sprite(heading, frame(clip, self.travel), false),
+                    active_ms(flags),
+                )
             } else {
                 let still = t - *self.still_at.get_or_insert(t);
                 let braking = self.still_at != Some(self.awake_at);
@@ -637,7 +791,7 @@ impl Engine {
                 }
             };
         if opacity < 1. {
-            interval = 24
+            interval = interval.min(24);
         }
         self.paint(v, p, sprite, opacity, interval)
     }

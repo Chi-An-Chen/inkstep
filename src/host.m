@@ -8,6 +8,8 @@
 #endif
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
 #include "../assets/menu-icon.inc"
 
 @interface InkOverlay : NSPanel
@@ -48,7 +50,22 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     return image;
 }
 
-@interface InkHost : NSObject <NSApplicationDelegate, NSMenuDelegate> {
+#include "scene.inc"
+
+@interface InkHost : NSObject <NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate> {
+    InkSettings *_settings;
+    InkScene *_scene;
+    InkPane *_panel;
+    NSInteger _page;
+    __weak NSScrollView *_appList;
+    NSUserDefaults *_defaults;
+    NSTimer *_snooze;
+    BOOL _editing, _limit60, _screenAsleep, _sessionInactive;
+    uint32_t _cadence;
+    CADisplayLink *_link;
+    NSTimer *_fixed;
+    NSScreen *_linkScreen;
+    BOOL _animating;
   @public
     void *_pet;
     InkOverlay *_window;
@@ -69,14 +86,14 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     NSUInteger _ticks, _moves, _images, _events, _hidden, _shown;
 #ifdef INK_PROBE
     id _bench;
-    BOOL _runningTrace, _offscreen;
+    void (^_drive)(void);
+    BOOL _runningTrace, _offscreen, _settingsProbe;
     double _soakStart, _soakDuration;
     NSUInteger _soakFrames, _soakErrors;
 #endif
 }
 - (void)setupMenu;
 - (void)refreshIcon;
-- (void)openMenu;
 - (void)tick:(uint32_t)command event:(NSEvent *)event;
 - (void)present:(InkOutput)o screen:(NSScreen *)screen;
 - (void)schedule:(uint32_t)ms;
@@ -93,13 +110,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 
 @implementation InkHost
 #include "menu.inc"
+#include "preferences.inc"
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults registerDefaults:@{@"size" : @1, @"playful" : @NO, @"excludedApps" : @[]}];
-    _size = (uint32_t)MIN(MAX([defaults integerForKey:@"size"], 0), 2);
-    _flags = [defaults boolForKey:@"playful"] ? Playful : 0;
-    _exclusions = [NSMutableSet setWithArray:[defaults stringArrayForKey:@"excludedApps"] ?: @[]];
+    _defaults = NSUserDefaults.standardUserDefaults;
+    [self loadPreferences];
     _window = [[InkOverlay alloc]
         initWithContentRect:NSMakeRect(0, 0, 76, 76)
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -128,6 +143,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     if (getenv("INK_PROBE") && strcmp(getenv("INK_PROBE"), "soak") == 0) {
         _offscreen = YES;
         [self startSoak];
+        return;
+    }
+    if (getenv("INK_PROBE") && strcmp(getenv("INK_PROBE"), "settings") == 0) {
+        _settingsProbe = YES;
+        [self probeSettings];
         return;
     }
 #endif
@@ -170,6 +190,8 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     [self tick:0 event:nil];
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [_scene rest];
+    [_snooze invalidate];
     [self listen:NO];
     [self hide];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
@@ -178,11 +200,15 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [NSStatusBar.systemStatusBar removeStatusItem:_status];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
-    [self openMenu];
+    [self showSettings];
     return NO;
 }
 - (void)listen:(BOOL)on {
-    if (!on || _blockedBySpace) {
+#ifdef INK_PROBE
+    if (_settingsProbe)
+        return;
+#endif
+    if (!on || _blockedBySpace || _editing) {
         if (_motion)
             [NSEvent removeMonitor:_motion];
         _motion = nil;
@@ -213,7 +239,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 // Button, drag and wheel edges remain connected. At rest the event wakes us
 // immediately, without a repeating timer.
 - (void)reconcileMotion {
-    BOOL want = _global != nil && (!_timer || _due - clockNow() > 0.033);
+    BOOL want = _global != nil && !_animating && (!_timer || _due - clockNow() > 0.033);
     if (want && !_motion) {
         __weak InkHost *weakSelf = self;
         _motion = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
@@ -242,7 +268,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         return;
     } // Controlled motion comes from the internal trajectory.
 #endif
-    if (_menuOpen || _asleep || (_flags & Paused) || _excluded || _blockedBySpace)
+    if (_menuOpen || _editing || _asleep || (_flags & Paused) || _excluded || _blockedBySpace)
         return;
     _events++;
     BOOL dragging = event.type == NSEventTypeLeftMouseDragged ||
@@ -262,15 +288,74 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         _lastScroll = t;
     }
     if (event.type == NSEventTypeMouseMoved) {
+        if (_animating)
+            return;
         double age = clockNow() - _lastInput;
-        if (age < 1. / 60.) {
-            [self schedule:(uint32_t)ceil(1000. * (1. / 60. - age))];
+        double interval = 1. / (_cadence == Fast120 ? 120 : _cadence == Fast90 ? 90 : 60);
+        if (age < interval) {
+            [self schedule:(uint32_t)ceil(1000. * (interval - age))];
             return;
         }
     }
     [self tick:0 event:event];
 }
+// Align continuous movement with display presentation. One-shot rest
+// deadlines still use NSTimer. A stopped companion has no display link.
+- (void)frameDue:(id)driver {
+    if ((driver != _link && driver != _fixed) || !_animating)
+        return;
+#ifdef INK_PROBE
+    if (_drive) {
+        _drive();
+        return;
+    }
+#endif
+    [self tick:0 event:nil];
+}
+- (void)stopFrames {
+    [_fixed invalidate];
+    _fixed = nil;
+    [_link invalidate];
+    _link = nil;
+    _linkScreen = nil;
+    _animating = NO;
+}
+- (void)planFrame:(uint32_t)ms {
+    NSUInteger hz = _cadence == Fast120 ? 120 : _cadence == Fast90 ? 90 : 60;
+    if (ms == 1000 / hz && _display && !_editing && !_asleep) {
+        // A fixed 75 Hz display may ignore a request for 60 Hz. Use a
+        // periodic clock in this case, so rendering cost does not accumulate
+        // on top of each frame interval. Stop it on the first idle deadline.
+        BOOL fixed = _limit60 && _display.maximumFramesPerSecond % 60 != 0;
+        if (_linkScreen != _display || (fixed ? !_fixed : _link.preferredFrameRateRange.maximum != hz)) {
+            [self stopFrames];
+            _linkScreen = _display;
+            if (fixed) {
+                _fixed = [NSTimer timerWithTimeInterval:1. / 60.
+                                                 target:self
+                                               selector:@selector(frameDue:)
+                                               userInfo:nil
+                                                repeats:YES];
+                [NSRunLoop.mainRunLoop addTimer:_fixed forMode:NSRunLoopCommonModes];
+            } else {
+                _link = [_display displayLinkWithTarget:self selector:@selector(frameDue:)];
+                _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(60, hz), hz, hz);
+                [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            }
+        }
+        if (_link || _fixed) {
+            [_timer invalidate];
+            _timer = nil;
+            _animating = YES;
+            _due = 0;
+            [self updateWakeForDelay:ms];
+            return;
+        }
+    }
+    [self schedule:ms];
+}
 - (void)schedule:(uint32_t)ms {
+    [self stopFrames];
     if (!ms) {
         [_timer invalidate];
         _timer = nil;
@@ -298,6 +383,12 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 - (void)fire:(NSTimer *)timer {
     _timer = nil;
     _due = 0;
+#ifdef INK_PROBE
+    if (_drive) {
+        _drive();
+        return;
+    }
+#endif
     [self tick:0 event:nil];
 }
 - (void)hide {
@@ -307,13 +398,28 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     }
 }
 - (void)suspend:(NSNotification *)note {
+    if ([note.name isEqual:NSWorkspaceScreensDidSleepNotification])
+        _screenAsleep = YES;
+    else
+        _sessionInactive = YES;
+    if (_asleep)
+        return;
     _asleep = YES;
+    [_scene rest];
     [self listen:NO];
     [self hide];
     [self tick:Cancel event:nil];
 }
 - (void)resume:(NSNotification *)note {
+    if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification])
+        _screenAsleep = NO;
+    else
+        _sessionInactive = NO;
+    if (_screenAsleep || _sessionInactive)
+        return;
     _asleep = NO;
+    if (_snooze && _snooze.fireDate.timeIntervalSinceNow <= 0)
+        [self endSnooze:_snooze];
     [self frontAppChanged:nil];
     [self listen:YES];
 }
@@ -336,6 +442,10 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
         [self listen:!_blockedBySpace];
 }
 - (void)frontAppChanged:(NSNotification *)notification {
+#ifdef INK_PROBE
+    if (_settingsProbe)
+        return;
+#endif
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (app.processIdentifier != NSRunningApplication.currentApplication.processIdentifier) {
         _activeApp = app.bundleIdentifier;
@@ -346,7 +456,11 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     [self listen:!_excluded];
 }
 - (void)tick:(uint32_t)command event:(NSEvent *)event {
-    if (_menuOpen)
+#ifdef INK_PROBE
+    if (_settingsProbe)
+        return;
+#endif
+    if (_menuOpen || _editing)
         return;
     NSPoint p = NSEvent.mouseLocation;
     if (!_display || !NSPointInRect(p, _display.frame)) {
@@ -368,10 +482,12 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     double instant = clockNow();
     if (instant >= _areaExpires) {
         _workArea = screen.visibleFrame;
+        NSInteger hz = _limit60 ? 60 : screen.maximumFramesPerSecond;
+        _cadence = hz >= 120 ? Fast120 : hz >= 90 ? Fast90 : 0;
         _areaExpires = instant + 0.4;
     }
     NSRect v = _workArea;
-    uint32_t flags = _flags;
+    uint32_t flags = _flags | _cadence;
     if (_blockedBySpace || _asleep || _excluded ||
         (!NSPointInRect(p, v) && !_preview && command != Preview))
         flags |= Inhibited;
@@ -435,7 +551,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
     _ticks++;
     _preview = o.preview;
     [self present:o screen:screen];
-    [self schedule:o.next_ms];
+    [self planFrame:o.next_ms];
 #ifdef INK_PROBE
     [self reportInput:i result:o event:event];
 #endif
@@ -495,6 +611,7 @@ static CGImageRef copySprite(void *pet, uint32_t sprite, uint32_t side) {
 }
 #ifdef INK_PROBE
 #include "probe.inc"
+#include "settings-probe.inc"
 #endif
 @end
 

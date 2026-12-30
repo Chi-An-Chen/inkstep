@@ -3,7 +3,7 @@ use super::art::Clip::{self, *};
 use super::geometry::{Pt, View};
 pub const DURATION: f64 = 26.0;
 
-pub(crate) fn sample(t: f64, view: View) -> (Pt, u32, u32) {
+pub(crate) fn sample(t: f64, view: View, active_ms: u32) -> (Pt, u32, u32) {
     let center = view.wh * 0.5;
     let left = view.side * 0.5 + 1.;
     let stride = (view.wh.0 * 0.19).min(170.).min(center.0 - left);
@@ -67,7 +67,11 @@ pub(crate) fn sample(t: f64, view: View) -> (Pt, u32, u32) {
     (
         view.clamp(Pt(x, center.1)),
         clip.sprite(d, frame(clip, phase), flip),
-        if matches!(clip, Run | Walk) { 16 } else { 30 },
+        if matches!(clip, Run | Walk) {
+            active_ms
+        } else {
+            30
+        },
     )
 }
 pub(crate) fn frame(clip: Clip, phase: f64) -> u32 {

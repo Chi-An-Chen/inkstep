@@ -1,10 +1,30 @@
-//! Per-user options. Only explicit menu changes write to the registry.
+//! Per-user options. Only explicit changes write to the registry.
+use inkstep_core::{
+    FADE_LONG, FADE_SHORT, NO_CIRCLE, NO_EDGE, NO_PET, NO_ROLL, NO_SHAKE, NO_TAP, RESPONSE_SNAPPY,
+    RESPONSE_SOFT,
+};
 use std::collections::BTreeSet;
 
 pub(super) struct Preferences {
     pub size: u32,
     pub playful: bool,
+    pub tuning: u32,
+    pub limit60: bool,
     pub excluded: BTreeSet<String>,
+}
+
+pub(super) const RESPONSE: u32 = RESPONSE_SOFT | RESPONSE_SNAPPY;
+pub(super) const FADE: u32 = FADE_SHORT | FADE_LONG;
+
+// Persist only user choices, never transient pause, display or input flags.
+fn tuning(value: u32) -> u32 {
+    let mut result = value & (NO_PET | NO_TAP | NO_ROLL | NO_CIRCLE | NO_SHAKE | NO_EDGE);
+    for field in [RESPONSE, FADE] {
+        if value & field != field {
+            result |= value & field;
+        }
+    }
+    result
 }
 
 // Bound allocation even if another application supplied malformed registry data.
@@ -68,6 +88,8 @@ mod registry {
     const KEY: PCWSTR = w!("Software\\Inkstep");
     const SIZE: PCWSTR = w!("Size");
     const PLAYFUL: PCWSTR = w!("Playful");
+    const TUNING: PCWSTR = w!("Tuning");
+    const LIMIT60: PCWSTR = w!("LimitTo60");
     const EXCLUDED: PCWSTR = w!("ExcludedApps");
 
     unsafe fn read_dword(name: PCWSTR) -> Option<u32> {
@@ -117,6 +139,8 @@ mod registry {
             Self {
                 size: read_dword(SIZE).filter(|&n| n <= 2).unwrap_or(1),
                 playful: read_dword(PLAYFUL) == Some(1),
+                tuning: tuning(read_dword(TUNING).unwrap_or(0)),
+                limit60: read_dword(LIMIT60) == Some(1),
                 excluded,
             }
         }
@@ -129,6 +153,24 @@ mod registry {
         pub unsafe fn set_playful(&mut self, playful: bool) -> bool {
             self.playful = playful;
             write_dword(PLAYFUL, u32::from(playful))
+        }
+
+        pub unsafe fn set_tuning(&mut self, value: u32) -> bool {
+            self.tuning = tuning(value);
+            write_dword(TUNING, self.tuning)
+        }
+
+        pub unsafe fn set_limit60(&mut self, limit: bool) -> bool {
+            self.limit60 = limit;
+            write_dword(LIMIT60, u32::from(limit))
+        }
+
+        pub unsafe fn reset_behavior(&mut self) -> bool {
+            // Attempt every write, even if one fails. Keep exclusions.
+            self.set_playful(false)
+                & self.set_size(1)
+                & self.set_tuning(0)
+                & self.set_limit60(false)
         }
 
         pub unsafe fn toggle_exclusion(&mut self, name: String) -> bool {
@@ -153,6 +195,18 @@ mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuning_sanitizes_registry_noise_without_resetting_other_choices() {
+        let flags = RESPONSE_SNAPPY | FADE_SHORT | NO_TAP | NO_EDGE;
+        assert_eq!(tuning(flags), flags);
+        assert_eq!(tuning(flags | FADE_LONG), flags & !FADE);
+        assert_eq!(tuning(flags | RESPONSE_SOFT), flags & !RESPONSE);
+        assert_eq!(
+            tuning(flags | inkstep_core::FAST_120 | inkstep_core::PAUSED | 1 << 31),
+            flags
+        );
+    }
 
     #[test]
     fn process_identity_retains_only_a_normalized_basename() {

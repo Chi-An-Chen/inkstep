@@ -9,6 +9,10 @@
     printf("host,%s,screen,%.0fx%.0f,scale,%.1f,screens,%lu\n",
            NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, screen.frame.size.width,
            screen.frame.size.height, screen.backingScaleFactor, (unsigned long)NSScreen.screens.count);
+    if (strcmp(mode, "refresh") == 0) {
+        [self testRefresh:NO];
+        return YES;
+    }
     if (strcmp(mode, "live") == 0) {
         _runningTrace = YES;
         double seconds = getenv("INK_SECONDS") ? atof(getenv("INK_SECONDS")) : 120.;

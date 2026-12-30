@@ -319,7 +319,7 @@ fn fast_reversal_does_not_make_the_kitten_vanish_for_most_of_the_time() {
 }
 #[test]
 fn shake_only_on_repeated_swipes_in_playful_mode() {
-    for flags in [0, PLAYFUL] {
+    for flags in [0, PLAYFUL, PLAYFUL | NO_SHAKE] {
         let mut cat = Engine::default();
         let mut dizzy = false;
         for j in 0..90 {
@@ -332,7 +332,7 @@ fn shake_only_on_repeated_swipes_in_playful_mode() {
             verify(i, o);
             dizzy |= is_clip(o, Dizzy);
         }
-        assert_eq!(dizzy, flags != 0);
+        assert_eq!(dizzy, flags == PLAYFUL);
     }
 }
 #[test]
@@ -543,6 +543,189 @@ fn random_stops_at_all_edges_eventually_stop_drawing() {
             }
             assert!(i.now < 36., "stuck {n} {o:?}");
             i.now += o.next_ms as f64 * 0.001;
+        }
+    }
+}
+
+#[test]
+fn display_hint_changes_only_moving_deadlines_including_during_fade_in() {
+    for (flags, ms) in [(0, 16), (FAST_90, 11), (FAST_120, 8)] {
+        let p = Input {
+            flags,
+            ..sample(0., 500., 420.)
+        };
+        let mut e = Engine::default();
+        e.update(p);
+        let moving = e.update(Input {
+            now: 0.02,
+            x: 470.,
+            ..p
+        });
+        assert_eq!(moving.next_ms, ms);
+        assert!((1..255).contains(&moving.alpha));
+
+        let mut e = Engine::default();
+        let start = e.update(Input {
+            command: PREVIEW,
+            ..p
+        });
+        assert!(start.preview && start.next_ms == 30);
+        for now in [2., 4.] {
+            let active = e.update(Input { now, ..p });
+            assert!(active.preview && active.next_ms == ms);
+        }
+        assert_eq!(e.update(Input { now: 5.2, ..p }).next_ms, 30);
+    }
+}
+
+#[test]
+fn preview_response_matches_the_real_spring_for_a_step_away_from_the_cat() {
+    for mode in [0, PLAYFUL] {
+        let mut last = 0.;
+        for response in [RESPONSE_SOFT, 0, RESPONSE_SNAPPY] {
+            let flags = mode | response;
+            let mut e = Engine::default();
+            let start = e.update(Input {
+                flags,
+                ..sample(0., 300., 420.)
+            });
+            // Two packets can have the same timestamp. The cat starts at
+            // rest and has no time to react until the following sample.
+            let moved = Input {
+                flags,
+                ..sample(0., 150., 420.)
+            };
+            assert_eq!(e.update(moved).x, start.x);
+            let out = e.update(Input { now: 0.05, ..moved });
+            let progress = response_progress(flags, 0.05);
+            assert!(progress > last);
+            last = progress;
+            let goal_x = moved.x + 54.;
+            let expected = start.x + (goal_x - start.x) * progress;
+            assert_eq!(out.x, expected.round());
+            assert_eq!(response_progress(flags, 0.), 0.);
+            assert_eq!(response_progress(flags, 30.), 1.);
+        }
+    }
+}
+
+#[test]
+fn ordinary_stops_brake_once_without_backtracking_or_boundary_flicker() {
+    for (hz, flags) in [(60, 0), (90, FAST_90), (120, FAST_120)] {
+        let mut cat = Engine::default();
+        let mut peak = 0_f64;
+        let mut final_x = 0.;
+        let mut braking = false;
+        for k in 0..=hz * 2 {
+            let t = k as f64 / hz as f64;
+            let i = Input {
+                flags,
+                ..sample(t, 300. + 400. * t.min(1.), 420.)
+            };
+            let o = cat.update(i);
+            verify(i, o);
+            assert!(o.alpha > 0);
+            if t >= 1. {
+                peak = peak.max(o.x);
+                final_x = o.x;
+                braking |= is_clip(o, Brake);
+                if braking {
+                    assert!(!is_clip(o, Walk) && !is_clip(o, Run));
+                }
+            }
+        }
+        assert!(
+            braking && peak - final_x <= 4.,
+            "backstep of {} at {hz} Hz",
+            peak - final_x
+        );
+    }
+}
+
+#[test]
+fn steering_agrees_at_common_times_under_uneven_sampling() {
+    // The synthetic corner path in examples/cadence.rs. Compare locations
+    // only at shared 30 Hz timestamps, jittering intermediate samples ±30%.
+    let run = |hz: u32, flags: u32, jitter: bool| {
+        let mut e = Engine::default();
+        let mut positions = Vec::new();
+        for k in 0..hz * 30 {
+            let shared = k % (hz / 30) == 0;
+            let offset = if jitter && !shared {
+                0.30 * (f64::from(k) * 23.29).cos()
+            } else {
+                0.
+            };
+            let t = (f64::from(k) + offset) / f64::from(hz);
+            let i = Input {
+                flags,
+                now: t,
+                x: 1471. + 128. * (t * 3.3).sin() + 22. * (t * 7.7).sin(),
+                y: 158. + 55. * (t * 4.1).cos(),
+                scale: 1.,
+                right: 1728.,
+                bottom: 1010.,
+                size: 1,
+                ..Default::default()
+            };
+            let out = e.update(i);
+            verify(i, out);
+            assert!(out.alpha > 0, "hidden at {hz} Hz after {t:.3}s");
+            if shared {
+                positions.push((out.x, out.y));
+            }
+        }
+        positions
+    };
+    let reference = run(60, 0, false);
+    for (hz, flags) in [(60, 0), (90, FAST_90), (120, FAST_120)] {
+        for jitter in [false, true] {
+            let samples = run(hz, flags, jitter);
+            let mean = samples
+                .iter()
+                .zip(&reference)
+                .map(|(&(x, y), &(a, b))| (x - a).hypot(y - b))
+                .sum::<f64>()
+                / samples.len() as f64;
+            println!("{hz} Hz, jitter {jitter}, mean separation {mean:.3} pt");
+            assert!(mean < 4.);
+        }
+    }
+}
+
+#[test]
+fn sub_point_movements_still_register_deliberate_gestures() {
+    for hz in [60, 90, 120, 240] {
+        for expected in [Pet, ChaseTail, Dizzy] {
+            let mut e = Engine::default();
+            let mut seen = false;
+            for n in 0..=hz * 3 {
+                let t = f64::from(n) / f64::from(hz);
+                let elapsed = (t - 1.).max(0.);
+                let (dx, dy) = match expected {
+                    // 14 pt at 50 pt/s, then wait for the gentle touch.
+                    Pet => ((elapsed * 50.).min(14.), 0.),
+                    ChaseTail => {
+                        let a = elapsed.min(1.55) * std::f64::consts::TAU / 1.55;
+                        (24. * (a.cos() - 1.), 24. * a.sin())
+                    }
+                    // Reverse every 200 ms over a 40 pt range.
+                    Dizzy => (200. * (0.2 - (elapsed % 0.4 - 0.2).abs()), 0.),
+                    _ => unreachable!(),
+                };
+                let i = Input {
+                    flags: PLAYFUL,
+                    ..sample(t, 465. + dx, 365. + dy)
+                };
+                let out = e.update(i);
+                verify(i, out);
+                if is_clip(out, expected) {
+                    seen = true;
+                    break;
+                }
+                assert!(![Pet, ChaseTail, Dizzy].iter().any(|&c| is_clip(out, c)));
+            }
+            assert!(seen, "missed {expected:?} at {hz} Hz");
         }
     }
 }

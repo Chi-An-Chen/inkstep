@@ -2,6 +2,14 @@
 //! Keep only scalar accumulators and a few anchors, never a pointer recording.
 use super::geometry::Pt;
 
+// A high-DPI pointer can deliver many sub-point deltas per display frame.
+// Apply recognition thresholds to net displacement so jitter cancels out
+// while a slow, deliberate gesture survives a faster host sampling rate.
+fn accumulated(pending: &mut Pt, step: Pt, threshold: f64) -> Option<Pt> {
+    *pending = *pending + step;
+    (pending.len() >= threshold).then(|| std::mem::take(pending))
+}
+
 #[derive(Default)]
 pub(super) struct Wheel {
     last: Option<f64>,
@@ -43,6 +51,7 @@ impl Wheel {
 /// confirms intent. Large steps fall through to normal pointer avoidance.
 #[derive(Default)]
 pub(super) struct Approach {
+    pending: Pt,
     start: Option<(Pt, Pt, f64)>,
     last: Pt,
     last_time: f64,
@@ -55,6 +64,7 @@ pub(super) enum Touch {
 }
 impl Approach {
     pub fn cancel(&mut self) {
+        self.pending = Pt::default();
         self.start = None;
     }
     pub fn sample(&mut self, t: f64, p: Pt, delta: Pt, cat: Pt, eligible: bool) -> Touch {
@@ -64,7 +74,10 @@ impl Approach {
         }
         let toward = cat - p;
         if self.start.is_none() {
-            if delta.len() < 0.5 || toward.dot(delta) < 0.75 * toward.len() * delta.len() {
+            let Some(delta) = accumulated(&mut self.pending, delta, 0.5) else {
+                return Touch::Follow;
+            };
+            if toward.dot(delta) < 0.75 * toward.len() * delta.len() {
                 return Touch::Follow;
             }
             self.start = Some((p - delta, cat, t));
@@ -103,6 +116,7 @@ impl Approach {
 /// path as well as accumulated turn, so an ordinary U-turn won't trigger it.
 #[derive(Default)]
 pub(super) struct Circle {
+    pending: Pt,
     start: Option<(Pt, f64)>,
     last: Pt,
     last_time: f64,
@@ -115,6 +129,7 @@ pub(super) struct Circle {
 }
 impl Circle {
     pub fn cancel(&mut self) {
+        self.pending = Pt::default();
         self.start = None;
     }
     pub fn feed(&mut self, p: Pt, delta: Pt, now: f64) -> bool {
@@ -129,9 +144,9 @@ impl Circle {
             self.cancel();
         }
         if self.start.is_none() {
-            if delta.len() < 1. {
+            let Some(delta) = accumulated(&mut self.pending, delta, 1.) else {
                 return false;
-            }
+            };
             let start = p - delta;
             *self = Self {
                 start: Some((start, now)),
@@ -185,6 +200,7 @@ impl Circle {
 
 #[derive(Default)]
 pub(super) struct Shake {
+    pending: Pt,
     leg: Pt,
     turns: u8,
     turn_at: f64,
@@ -192,21 +208,26 @@ pub(super) struct Shake {
 }
 impl Shake {
     pub fn cancel(&mut self) {
+        self.pending = Pt::default();
         self.turns = 0;
         self.leg = Pt::default();
     }
     pub fn feed(&mut self, delta: Pt, t: f64) -> bool {
         if t < self.locked_until || delta.len() > 340. {
-            self.turns = 0;
-            self.leg = Pt::default();
+            self.cancel();
             return false;
         }
         if t - self.turn_at > 0.255 {
-            self.turns = 0;
-            self.leg = Pt::default();
+            self.cancel();
             self.turn_at = t;
         }
-        if self.leg.dot(delta) < -0.53 * self.leg.len() * delta.len() && delta.len() > 2. {
+        let Some(delta) = accumulated(&mut self.pending, delta, 2.) else {
+            return false;
+        };
+        if self.leg == Pt::default() {
+            self.turn_at = t;
+        }
+        if self.leg.dot(delta) < -0.53 * self.leg.len() * delta.len() {
             if self.leg.len() >= 34. {
                 self.turns += 1;
                 self.turn_at = t;
