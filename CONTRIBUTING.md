@@ -1,6 +1,6 @@
 # Contributing to Inkstep
 
-[繁體中文使用說明](README.md) · [English guide](README.en.md) · [Security reports](SECURITY.md)
+[English guide](README.md) · [繁體中文使用說明](README.zh-TW.md) · [Security reports](SECURITY.md)
 
 A useful bug report includes a short mouse gesture, the mode, the expected result and what appeared on screen. For multi-display issues, describe which screen is on the left or above the other and give the scale factors. Please use sample text and remove private information.
 
@@ -37,7 +37,7 @@ With a full Git history on macOS, run `./scripts/compare-motion.sh` to compare t
 
 For a gesture change, test the original failure and the nearest ordinary gesture that should still work. For native changes, check dragging through the overlay, pausing, resuming and switching displays. Report what you ran on hardware separately from cross-compilation.
 
-For a distributable build, use the platform scripts in the [build guide](README.en.md) from a clean checkout. They include the notices and remap local project and Cargo paths in Rust diagnostics embedded in the binaries. Check the staged files for private paths and debug artifacts before sharing, especially when using a different linker. See [artwork permissions](ARTWORK.md) for builds that include the cat.
+For a distributable build, use the platform scripts in the [build guide](README.md#build-and-run) from a clean checkout. They include the notices and remap local project and Cargo paths in Rust diagnostics embedded in the binaries. Check the staged files for private paths and debug artifacts before sharing, especially when using a different linker. See [artwork permissions](ARTWORK.md) for builds that include the cat.
 
 ### Cross-build Windows x64 from macOS
 
